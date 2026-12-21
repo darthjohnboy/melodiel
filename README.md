@@ -1,0 +1,126 @@
+# Melodiel
+
+**Version 1.7.7** (helper 1.2) — dynamic zone / battle / boss music for
+Final Fantasy XI on [Windower 4](https://www.windower.net/).
+
+Melodiel replaces the game's music with your own tracks: a day and night
+theme per zone, battle music when you engage, and a boss theme for named
+fights — crossfaded, with the game's own BGM silenced while your music plays
+and handed back for cutscenes. Formerly named ZoneMusic (melody + Vana'diel);
+the design follows ZoneMusic v2.0.2 by MoonRise (Ashita v4), reimplemented
+as a Windower addon.
+
+> **No music is included.** Bring your own `.mp3` / `.wav` files — see
+> [Naming your music files](#naming-your-music-files). The compiled helper
+> (`melodiel_helper.exe`) is also not in this repo; grab it from a release
+> asset or build it from `helper/`.
+
+## Features
+
+- **Zone music** — day/night themes switch by Vana'diel time. City districts
+  share one track, so walking between districts doesn't restart the music.
+  Mog House gets its own day/night theme.
+- **Battle music** — solo vs party variants, starting after a short delay
+  (default 3s) so chaining mobs doesn't restart the track, with a grace
+  period after disengage.
+- **Boss themes** — matched by target name, and they also trigger when the
+  boss is claimed by your party even if you never engage (Bard/caster).
+- **Crossfades and looping** — zone/battle transitions fade; zone tracks
+  replay when they finish, with optional per-track loop points
+  (`sounds/loops.txt`) and display titles (`sounds/titles.txt`).
+- **Engine handoff** — the game's BGM is silenced while a cover plays and
+  restored for cutscenes and in zones with no custom track.
+- **Focus pause** — music pauses when the game window loses focus
+  (alt-tab) and resumes when you tab back in.
+- **Multibox-safe** — only one client plays music. The focused client owns
+  playback; alt-tabbing to another client hands ownership (and the correct
+  track for that character) over within a couple of seconds. The silent
+  client sends nothing to the helper.
+- **Now-playing announcements** — the song name prints to chat when a track
+  starts (zone-in, day/night change, battle/boss). Toggle with
+  `//mel announce off`.
+- **In-game browser** (`//mel ui`) — a draggable, clickable panel to browse
+  zones/tracks/bosses, preview tracks, and flip settings, with switchable
+  skins (`default`, `ffxi`, `xiv`, `ff1`).
+
+## Install
+
+1. Copy the contents of this repo's `addon/` folder into
+   `Windower/addons/melodiel/` (so the addon file is
+   `Windower/addons/melodiel/melodiel.lua`, with `skins/` and `sounds/`
+   beside it).
+2. Put `melodiel_helper.exe` in `Windower/addons/melodiel/` (or a `helper/`
+   subfolder inside it). The helper is the small companion program that
+   actually plays audio — Windower Lua can't call the Windows audio API
+   directly, so the addon drives it over UDP on `127.0.0.1:5060`. The addon
+   starts it automatically when it isn't running (`//mel helper autostart
+   off` if you'd rather start it by hand). Get the exe from a release asset,
+   or build it yourself from the source in this repo's `helper/` folder.
+3. Put your `.mp3` / `.wav` files in `Windower/addons/melodiel/sounds/`
+   using the naming below.
+4. In game: `//lua load melodiel` (or add `lua load melodiel` to your
+   Windower auto-load / `init.txt`).
+
+Optional: `libs/_MelodielHelper.dll` (also a release asset / built from
+`helper/`) detects cutscene scores that start client-side with no network
+packet, so the cover pauses instead of overlapping them. Without it the
+addon still works, falling back to packet-based cutscene detection.
+`//mel status` shows whether it's loaded.
+
+## Naming your music files
+
+Drop files in `sounds/` (created on first load if missing), then
+`//mel reload`:
+
+| Filename | What it plays |
+|---|---|
+| `day_<zone>.mp3` / `.wav` | Zone idle theme, daytime (Vana'diel hour 6–17) |
+| `night_<zone>.mp3` / `.wav` | Zone idle theme, nighttime (hour 18–5) |
+| `battle_<zone>_solo.mp3` / `.wav` | Battle theme when solo |
+| `battle_<zone>_party.mp3` / `.wav` | Battle theme when in a party |
+| `<boss>_battle.mp3` / `.wav` | Boss theme, matched by target name (lowercase, spaces → `_`) |
+| `moghouse_day.mp3` / `moghouse_night.mp3` | Mog House theme |
+
+`<zone>` is the zone ID (e.g. `day_100.mp3` = West Ronfaure day theme). If
+only one of day/night exists for a zone it plays for both; same for the
+battle variants. City districts resolve to one canonical zone, so you only
+need one file per city: San d'Oria → `day_230`, Bastok → `day_234`,
+Windurst → `day_238`, Jeuno → `day_246`, Ronfaure → `day_100`,
+Gustaberg → `day_106`, Sarutabaruta → `day_115`.
+
+Boss examples: `behemoth_battle.mp3`, `fafnir_battle.mp3`,
+`shadow_battle.mp3` (Shadow Lord).
+
+Loop points go in `sounds/loops.txt`
+(`<filename> <start_seconds> [<end_seconds>]` — the intro plays once, then
+the region repeats), and display titles in `sounds/titles.txt`
+(`<filename> | <title>`). See `addon/README.md` for the full details.
+
+## Commands
+
+`//mel` (also `//melodiel`, or `//zm` as a silent alias):
+
+| Command | What it does |
+|---|---|
+| `//mel on` / `off` / `toggle` | Enable / disable the addon (off restores engine music) |
+| `//mel volume <0-1000>` | Set volume (default 500) |
+| `//mel delay <seconds>` | Battle start delay (default 3s) |
+| `//mel zone [on\|off\|toggle]` | Turn music on/off for the current zone |
+| `//mel announce [on\|off\|toggle]` | Print the song name to chat when a track starts (default on) |
+| `//mel status` | Zone, current tracks, helper state, and which client owns music when multiboxing |
+| `//mel ui` | Toggle the in-game browser (`//mel ui help` for browser keys) |
+| `//mel skin [name]` / `//mel skins` | Switch / list browser skins |
+| `//mel reload` | Rescan `sounds/` and rebuild the catalog |
+| `//mel helper [start\|autostart on\|off]` | Helper status / start it / auto-start toggle |
+| `//mel help` | Command list in chat |
+
+Settings persist per character.
+
+## Repo layout
+
+- `addon/` — the Windower addon (`melodiel.lua`, skins, `sounds/` templates).
+  This is what you copy into `Windower/addons/melodiel/`.
+- `helper/` — source for `melodiel_helper.exe` and `_MelodielHelper.dll`
+  (MinHook vendored under `helper/minhook/`, MIT license).
+- `PROTOCOL.md` — the addon↔helper UDP protocol.
+- `CHANGELOG.md` — version history.
