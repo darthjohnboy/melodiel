@@ -1,0 +1,47 @@
+# Melodiel Windower — UDP Protocol (Lua addon <-> melodiel_helper.exe)
+
+Transport: UDP, helper listens on **127.0.0.1 port 5060**. One ASCII line per
+datagram. The Lua addon sends commands; the helper replies to the sender's
+address/port.
+
+## Commands (addon -> helper)
+
+| Command | Reply | Meaning |
+|---|---|---|
+| `PING` | `PONG melodiel 1.2` | Liveness check. Addon sends on load; if no PONG within ~2s, warn the user the helper is not running. |
+| `PLAY <alias> <full_path> <volume>` | `OK <alias>` / `ERR <msg>` | Play a file on an alias. `alias` = `zone` or `battle`. `full_path` = absolute path to .mp3 or .wav (may contain spaces; it is everything between the alias and the final volume token). `volume` = 0-1000 (500 = Melodiel default). Stops/closes any previous file on that alias first, then opens and plays from the start. |
+| `PLAYLOOP <alias> <full_path> <start_ms> <end_ms> <volume>` | `OK <alias>` / `ERR <msg>` | Play a loop region. Plays from `<start_ms>` to `<end_ms>` (milliseconds) once; the helper re-plays that range whenever it ends (manual looping — see below). `<end_ms>` of 0 means to the end of the file. If the file is already open on the alias it is reused (no close/reopen gap); otherwise it is opened first. Used by the addon after a track's intro has played once, so the main section loops instead of restarting. |
+| `STOP <alias>` | `OK <alias>` / `ERR <msg>` | Stop and close the alias. |
+| `PAUSE <alias>` | `OK <alias>` / `ERR <msg>` | Pause the alias. |
+| `RESUME <alias>` | `OK <alias>` / `ERR <msg>` | Resume the alias. |
+| `VOLUME <alias> <volume>` | `OK <alias>` / `ERR <msg>` | Set volume 0-1000 on a playing alias. Used for fades and ducking. |
+| `STATUS` | `STATUS zone:<mode>:<file> battle:<mode>:<file>` | `mode` = `playing` / `paused` / `stopped` (from MCI `status <alias> mode`). `file` = current file path or `-` if none. Addon polls this to detect a finished track (for idle replay). |
+| `QUIT` | (helper exits) | Sent by the addon in its `unload` handler, so melodiel_helper.exe shuts down with FFXI. The helper stops/closes both aliases and exits. |
+
+## MCI aliases (inside the helper)
+
+- `zone` -> MCI alias `mel_zone`
+- `battle` -> MCI alias `mel_battle`
+
+File type is picked from the extension: `.wav` -> `waveaudio`, everything
+else (`.mp3`) -> `mpegvideo`. Paths with spaces are quoted in the MCI
+`open` command by the helper.
+
+## Notes for the Lua side
+
+- Fire-and-forget is fine for PLAY/STOP/PAUSE/RESUME/VOLUME. Read replies
+  opportunistically (non-blocking) and surface `ERR` lines in the chat log
+  so a bad path is visible instead of silent.
+- The addon owns all timing: fades are repeated VOLUME commands from the
+  addon's prerender tick; ducking is the same. The helper does no fading
+  itself.
+- Idle replay: the addon polls STATUS (e.g. once per second) and, when the
+  zone alias reports `stopped` while the addon still wants zone music, it
+  re-PLAYs the same file after the configured idle replay delay.
+- Volume scale is 0-1000 throughout (matches Melodiel's setting).
+- Alias-open tracking (helper 1.2 / addon v1.7.5): the helper only
+  stop/closes an alias it has open, and PAUSE/RESUME/VOLUME on a closed
+  alias are no-ops. MCI error 263 (device not open) is never logged.
+  Previously every zone<->battle transition logged two 263s because Lua
+  STOPped an alias and the next PLAY on it stop/closed it again.
+- Manual looping: the helper plays a PLAYLOOP range once (no MCI `repeat`) and re-issues the play from its 100ms poll when the range ends. MCI `repeat` restarts a *paused* device at the loop point, which resumed the music while the game was out of focus — manual looping never restarts a paused alias, and the addon also refuses to re-issue a play while out of focus.

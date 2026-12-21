@@ -1,0 +1,238 @@
+# Melodiel changelog
+
+## v1.7.1 — 2026-12-10: browser panel sizing + click fix
+
+Both reported v1.7.0 bugs, same root cause, both in the `//mel ui`
+browser only — no music-logic changes.
+
+**Root cause (unified).** v1.7.0 sized the panel and placed every click
+target from `ui.char_w` / `ui.line_h`, measured once on a hidden temp
+primitive (`'X'` x10 via `windower.text.get_extents`). In game those
+temp numbers come back ~15–20% SMALLER than the same font/size renders
+on the panel itself (John's screenshots: text runs ~105px / ~23% past
+the panel's right edge, and the last help lines fall below the bottom
+border). So the panel came out too narrow AND every hit row sat above
+its rendered line — clicks never landed on anything. The skin files
+and colors were verified correct (xiv/ff1 map to the right visuals);
+no stale-skin or load-ordering bug. A swallowed mouse-up was ruled out
+by reading the real `texts.lua`: its handler's first line is
+`if blocked then return end`, which only makes sense if Windower
+dispatches the event to later handlers with `blocked` set — the up IS
+delivered, with `blocked=true`, and Melodiel already ignores `blocked`.
+The v1.7.0 harness could not catch this: its stub made the temp
+measurement exactly equal to the panel render, and it passed
+`blocked=false` for every mouse event.
+
+**Fix.** After the panel text is set, `ui_render` measures the panel's
+OWN rendered extents (`ui.panel:extents()` — `texts.extents`, i.e.
+`windower.text.get_extents` on the panel's own primitive: same font,
+size, text and color codes as the render) and sizes the panel from
+that, taking the larger of measured / analytic so the frame always fits
+the text, with a guard against the `\cs()` counting quirk (some builds
+count the color codes as characters: a measurement past 1.4x the
+temp-measured longest line is rejected). `ui.char_w` / `ui.line_h` are
+calibrated to the true rendered metrics, and the column hit ranges are
+converted from character offsets to pixel offsets (each hit's visible
+prefix measured on a temp primitive at the panel's font/size, scaled by
+content width / temp longest-line width, clamped 0.5–2.0). Rows are
+full-width, so only their y matters. If any measurement fails, the
+click code falls back to the calibrated char math. `mel_measure_font`
+(the temp measurement) stays as the fallback / initial value. All four
+skins stay left-aligned by default.
+
+Harness: `tests/harness_skins.lua` now (n) checks every skin/tab fits
+its rendered text (inside-edge clicks swallowed, outside clicks pass
+through, bottom edge too), clicks land with `blocked=true` on both
+down and up (the texts library claiming the drag), and the rightmost
+tab + a settings-row click land on the true rendered positions in
+default and ff1. The texts stub's panel extents deliberately run ~20%
+wider / ~19% taller than the temp measurement, reproducing the real
+divergence, and the mouse driver reproduces the real texts blocking.
+70/70 pass. Control run: the same harness against v1.7.0 fails 17
+checks, including the click and fit checks — it reproduces both
+reported bugs on the old code.
+
+## v1.7.0 — 2026-12-10: browser skins + clickable UI
+
+Two things, both in the `//mel ui` browser only — no music-logic
+changes (track selection, helper/UDP, loops, party-claim boss music,
+login-silence retries, engine silencing, volume/fade/delay, and every
+existing command behave exactly as in v1.6.0).
+
+**Skins.** The browser panel gets the same skin system as the stats
+addon: skins are Lua files in `skins/`, one per skin, any omitted field
+falling back to the `default` skin's value, a malformed skin falling
+back with a chat warning, never a crash. `//mel skin <name>` switches
+immediately and re-reads the file from disk (hot reload); `//mel skins`
+lists available skins (re-scanning the folder); `//mel skin` with no
+argument shows the current skin. The choice persists in the settings.
+Shipped skins: `default` (the v1.6.0 look exactly — Consolas 12, black
+bg alpha 200, no border, no picture, square corners), `xiv` (dark
+blue-grey, muted gold 2px border, background picture, rounded
+corners), `ffxi` (dark navy, Times New Roman, pale blue-white 2px
+border, background picture, rounded corners), `ff1` (deep FF blue,
+white 2px border, Courier New 8-bit-style text, background picture,
+rounded corners). All four ship **left-aligned** — the browser reads
+best that way; `text_align = 'center'` (or `'right'`) is an option in
+any skin file. Field names match stats wherever they apply (font,
+val_size, pad, bg, palette, border_color/size, background_image,
+image_alpha, corner_radius, text_align, title_color, show_title, plus
+the accepted-but-unused stats fields), so a skin's look is portable
+between the two addons. `skins/_template.lua.example` + `skins/README.md`
+document every field. The border is four thin `images`-library edge
+prims tinted from a 1×1 white PNG (Windower text has no native border);
+rounded corners use a tinted rounded-rect fill PNG plus quarter-circle
+arc PNGs for the border, and rounded background pictures. The
+background pictures are the same PNGs stats ships, so the two addons
+match.
+
+**Clickable UI.** The browser panel is clickable now, using the same
+actions the keyboard commands already run. Click a tab name to switch
+to it; click a list row to select it; click a track or boss row to
+preview its track; click a zone row to open that zone's tracks (the
+Tracks tab then shows only that zone — clicking the Tracks tab again
+clears the filter); click a setting row to toggle that setting (on the
+two-settings lines — Zone/Battle music, Idle replay/Pause on event —
+the left half toggles the first setting, the right half the second);
+click the words `play` / `stop` in the help line to preview / stop the
+preview. The panel's help line now also says "Click tabs/rows to
+select, tracks to play".
+
+How clicks work (verified against the Windower Lua wiki, Events):
+`windower.register_event('mouse', function(type, x, y, delta,
+blocked))` — type 1 = left down, 2 = left up, 3 = left double-click.
+Returning `true` blocks the event from the game. A click is decided on
+the UP, not the down: the down and up must land within 5px of each
+other and within 0.5s, otherwise the user was dragging the panel and
+no click fires. This matters because the texts library (required first,
+so its handler runs first) claims every down inside the panel for
+dragging and blocks it from the game — the old handler bailed out on
+`blocked` and so never saw a down inside the panel at all; this one
+records the down regardless of `blocked` and acts on the up. Click
+targets are computed from the same layout the render uses (the recorded
+`ui.tab_hits` / `ui.row_hits` / `ui.help_hits`, the panel's live
+position, and the measured `ui.char_w` / `ui.line_h`), so they move
+with the panel and respect the skin's font size, padding and alignment.
+A double-click is ignored as an event (the down/up pair already fired
+the single-click action) and a same-element re-click within 0.4s is
+debounced, so double-clicking a setting row does not toggle it twice.
+Clicks inside the panel but on no element (title, divider, blank line)
+are swallowed so they don't reach the game; clicks outside the panel,
+and all clicks while the panel is closed, pass through untouched.
+
+Harness: `tests/harness_skins.lua` now covers the clicks too — (i)
+tab/track/boss/zone/setting/play/stop clicks, (j) outside clicks pass
+through unblocked, (k) a drag moves the panel and fires no click, (l)
+targets follow a dragged panel and all four skins' font/padding (plus
+a center-aligned skin), (m) clicks while closed do nothing. 66/66 pass
+(skins (a)–(h) plus clicks (i)–(m)). The harness also now stubs
+`_addon`, `T`, `tables`/`pack`, and loads the real `loops.txt` /
+`titles.txt` formats (space-separated loops, pipe-separated titles).
+
+## v1.6.0 — 2026-12-08: boss music on party claim (Bard/caster)
+
+John plays Bard on Aminon and never engages — he just casts — so the
+Aminon boss theme (`aminon_battle.mp3`, "Who Brings Shadow") never played:
+boss music only triggered off the engaged target.
+
+New: when a mob whose name matches a `<boss>_battle` file is claimed by a
+member of the player's party (including the player), its boss theme plays
+on the battle alias even if the player is not engaged. This supplements
+engagement-based boss music, it does not replace it: either an engaged
+boss target or a party-claimed boss starts the track. Boss tracks only —
+a claimed non-boss mob never triggers it, and zone battle music still
+needs engagement.
+
+How claim detection works (verified against the Windower Lua wiki):
+- Mob tables from `windower.ffxi.get_mob_array()` carry `claim_id`, the
+  server id of the claimer (0 = unclaimed).
+- Party member ids come from `windower.ffxi.get_party()` (`p0`-`p5` own
+  party, `a10`-`a15` / `a20`-`a25` alliance; each member's `.mob.id`) plus
+  the player's own id from `get_player().id`. Trusts are party members,
+  so a trust's claim counts too.
+- The scan runs once per selection tick (0.5s) only while not engaged and
+  only when the catalog has boss files; the claim is checked before the
+  name is normalised, so the string work only runs for the few mobs the
+  party actually has claimed.
+- When the claim ends (boss dead / claim lost) the track gets the same
+  2s end grace as a disengage, then falls back to the zone track.
+- `check_battle_loop()` now also runs while a claimed-boss track is
+  playing, so the track loops instead of playing once and going silent.
+- New setting `boss_on_party_claim` (default on); `//mel ui toggle claim`
+  turns it off for exactly v1.5.9 behaviour.
+
+Also fixed (found by the harness, pre-existing): `in_party()` looked for
+`party1`/`party2`/`party3` sub-tables, which `get_party()` does not
+return, so it always said solo and `battle_track_for` always picked the
+solo battle variant even in a party. It now counts the `p0`-`p5` /
+`a10`-`a25` members. (In Sortie this was invisible: solo and party use
+the same file.)
+
+Verified in a Lua 5.1 sandbox harness (`tests/harness_claim.lua`) that
+loads the real file and drives the prerender tick with a fake clock and
+a fake helper: 23/23 pass, including party-member claim -> boss track,
+outsider/unclaimed/non-boss claim -> zone track, engaged target ->
+boss track (unchanged), claimed-boss track loops while unengaged
+(PLAYLOOP with the loops.txt region), claim ends -> 2s grace -> zone
+track, setting off -> v1.5.9 behaviour, and solo -> solo battle variant.
+A v1.5.9 control run fails exactly the claim scenarios (9 failures).
+
+## v1.5.9 — 2026-12-08: game music no longer plays under the cover after login
+
+Bug: on login, the Melodiel cover track started but the game's vanilla area
+music kept playing underneath it. Zone changes were fine.
+
+Root cause (three gaps, all in the login path):
+1. `engine_silence()` fired exactly once per cover start and was never
+   re-issued. On login the engine's area music can already be playing
+   (the login 0x00A races the addon load, so its BGM slots are never
+   zeroed), and a single track-0 injection that lands while the client is
+   still loading the zone — or one the engine re-asserts — leaves both
+   tracks playing. The v1.5.8 code had no retry.
+2. If the same track was already playing before logout, `apply_want()`
+   no-ops (same file) and never silences at all on re-login.
+3. The safety nets were blind on login: `poll_engine_signal()`'s 2s
+   re-silence compares against `saved_bgm`, which is empty when the login
+   0x00A was missed — so the vanilla track was never recognised as
+   resident (and would instead be misread as a cutscene score, pausing
+   the cover). And the 0x05F block only engaged once a cover was playing,
+   so a server 0x05F in the login burst went straight through.
+
+Fix (all in `melodiel.lua`, no helper/DLL change):
+- Silence retries: when a cover starts, re-silence at +1/+3/+5/+7s while
+  a cover is playing, then stop. (`arm_silence_retries()` /
+  `check_silence_retries()`, driven by the prerender tick.)
+- New `windower.register_event('login', ...)` handler (Windower does fire
+  `login`): resets the packet zone, forces an immediate re-selection, and
+  arms the silence retries — covers the re-login same-track no-op too.
+- 0x05F block widened for the first 15s after login: blocks a server
+  music change for a covered slot when the helper is up, even before the
+  cover has started. Gated on `helper_ok` so a dead helper can't leave
+  the zone silent; the slot-cover check is still the Qufim guard, so
+  zones without a cover for that slot still get their music.
+- Signal poll: until the first 0x00A has been captured since load, an
+  engine track opening while a cover plays is treated as the zone's own
+  music (re-silence) instead of a cutscene score (handoff). Normal
+  cutscenes are unaffected — they arrive via 0x034, not this signal.
+
+Verified in a Lua 5.1 sandbox harness (Windower API stubs) that loads the
+real file and drives login / ticks / packets / the engine signal:
+- v1.5.8 control: exactly 1 silence in 10s after login (the bug).
+- v1.5.9: 5 silences (start + 4 retries); uncaptured-BGM engine track
+  re-silences with no handoff; 0x00A zeroing intact; resident track
+  re-silences after capture; non-resident track still hands off;
+  covered-zone 0x05F blocked during the login window with no cover
+  playing, uncovered-zone 0x05F not blocked, window expires after 15s.
+
+Also in this release: `sounds/loops.txt` and `sounds/titles.txt` in the
+zip are synced to the current masters (Sortie orchestral Magus loop
+149.1-227.0 and Besieged Four Fiends zone-51 entries); the v1.5.8 zip
+shipped the older copies.
+
+## v1.5.8 — 2026-12-06: rename ZoneMusic -> Melodiel
+## v1.5.6 — 0x05F cover check uses zone_from_packet (Qufim fix)
+## v1.5.5 — Qufim day/night 0 in 0x00A fix
+## v1.5.3 — uncovered-zone silence fixes
+## v1.5.2 — songs restart on zoning fix
+## v1.5.1 — no music in uncovered zone after zoning fix
+## v1.0.1 — starting a cover silences engine music already playing

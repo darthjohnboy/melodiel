@@ -1,0 +1,57 @@
+# ZoneMusic track titles - one per line: <filename> | <display title>
+# Shown in the in-game browser (//zm ui) and //zm status instead of the
+# bare filename. A file with no entry here just shows its filename.
+# Titles must be plain ASCII. Edit this file, then //zm reload.
+battle_118_solo.mp3 | Battle Theme (Metal Remix) - Final Fantasy Mystic Quest
+battle_118_party.mp3 | Battle Theme (Metal Remix) - Final Fantasy Mystic Quest
+day_246.mp3 | I Am the Sea (Limsa Lominsa Day - FFXIV)
+night_246.mp3 | A Sailor Never Sleeps (Limsa Lominsa Night - FFXIV)
+exdeath_battle.mp3 | The Decisive Battle (Vs. Exdeath) - GaMetal Remix (FFV)
+aminon_battle.mp3 | Who Brings Shadow (FFXIV - Hades)
+day_238.mp3 | Born of the Boughs (Gridania Day - FFXIV)
+night_238.mp3 | Dance of the Fireflies (Gridania Night - FFXIV)
+day_230.mp3 | Solid (Ishgard Day - FFXIV)
+night_230.mp3 | Night in the Brume (Ishgard Night - FFXIV)
+day_234.mp3 | A New Hope (Ul'dah Day - FFXIV)
+night_234.mp3 | Sultana Dreaming (Ul'dah Night - FFXIV)
+day_243.mp3 | Corridors of Time (Zeal Palace - Chrono Trigger)
+night_243.mp3 | Schala's Theme (Chrono Trigger)
+moghouse_day.mp3 | Peaceful Days (Chrono Trigger)
+moghouse_night.mp3 | At the Bottom of Night (Chrono Trigger)
+battle_275_solo.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+battle_275_party.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+day_275.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+night_275.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+battle_133_solo.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+battle_133_party.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+day_133.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+night_133.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+battle_189_solo.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+battle_189_party.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+day_189.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+night_189.mp3 | Battle with Magus (Chrono Trigger) [Orchestral - Malcolm Robinson]
+day_249.mp3 | Fisherman's Horizon (FFVIII) - Distant Worlds
+night_249.mp3 | Fisherman's Horizon (FFVIII) - Distant Worlds
+mireu_battle.mp3 | Dancing Mad (FFVI) - GaMetal Remix
+day_248.mp3 | Besaid Island (FFX)
+night_248.mp3 | Besaid Island (FFX)
+day_190.mp3 | Phantom Forest (FFVI)
+night_190.mp3 | Phantom Forest (FFVI)
+battle_190_solo.mp3 | Battle 1 (Final Fantasy Mystic Quest) - GaMetal Remix
+battle_190_party.mp3 | Battle 1 (Final Fantasy Mystic Quest) - GaMetal Remix
+day_298.mp3 | Undersea Palace (Chrono Trigger)
+night_298.mp3 | Undersea Palace (Chrono Trigger)
+day_279.mp3 | Undersea Palace (Chrono Trigger)
+night_279.mp3 | Undersea Palace (Chrono Trigger)
+day_247.mp3 | To the Sun (FFXIV)
+night_247.mp3 | To the Sun (FFXIV)
+day_254.mp3 | Sealed Door (Chrono Trigger) - Blake Robinson Orchestra
+night_254.mp3 | Sealed Door (Chrono Trigger) - Blake Robinson Orchestra
+day_253.mp3 | Hollow Bastion (Kingdom Hearts)
+night_253.mp3 | Hollow Bastion (Kingdom Hearts)
+day_256.mp3 | Guardia Millennial Fair (Chrono Trigger)
+night_256.mp3 | Guardia Millennial Fair (Chrono Trigger)
+day_257.mp3 | Streets of Rabanastre (Final Fantasy XII)
+night_257.mp3 | Streets of Rabanastre (Final Fantasy XII)
+battle_48_solo.mp3 | Battle with the Four Fiends (Final Fantasy IV) [Orchestral - Distant Worlds IV]
+battle_48_party.mp3 | Battle with the Four Fiends (Final Fantasy IV) [Orchestral - Distant Worlds IV]
