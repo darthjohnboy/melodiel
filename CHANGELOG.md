@@ -1,5 +1,19 @@
 # Melodiel changelog
 
+## v1.7.8 - 2026-12-20: GitHub auto-update
+
+- New shared `updater.lua` beside `melodiel.lua`: checks the
+  `update.txt` manifest in the GitHub repo once a day (~15s after
+  load) and installs newer Lua files (`melodiel.lua`, `updater.lua`,
+  browser skins), keeping the previous copies as `.bak` files, then
+  reloads the addon. Downloads are syntax-checked before anything
+  live is touched; a lock file keeps multibox clients from updating
+  over each other.
+- `//mel update` checks immediately; `//mel update auto off` / `on`
+  toggles the daily check.
+- Lua only: the helper exe/dll are never auto-updated, and `sounds/`
+  (music, `titles.txt`, `loops.txt`) is never touched.
+
 ## v1.7.1 — 2026-12-10: browser panel sizing + click fix
 
 Both reported v1.7.0 bugs, same root cause, both in the `//mel ui`

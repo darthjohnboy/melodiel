@@ -1,0 +1,7 @@
+version 1.7.8
+addon/melodiel.lua melodiel.lua
+addon/updater.lua updater.lua
+addon/skins/default.lua skins/default.lua
+addon/skins/ff1.lua skins/ff1.lua
+addon/skins/ffxi.lua skins/ffxi.lua
+addon/skins/xiv.lua skins/xiv.lua

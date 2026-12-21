@@ -39,7 +39,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.7.7'
+_addon.version = '1.7.8'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -667,6 +667,18 @@ local mb = {
     lock_path = ((os.getenv('TEMP') or windower.addon_path)
         :gsub('[/\\]+$', '')) .. '\\melodiel_owner.lock',
 }
+-- GitHub auto-update (v1.7.8): shared updater.lua beside this file.
+-- Hung off mb so no new main-chunk local is added (200-local limit).
+-- Stub fallback keeps //mel update answering if updater.lua is missing.
+mb.updater = select(2, pcall(dofile, windower.addon_path .. 'updater.lua'))
+if type(mb.updater) ~= 'table' or not mb.updater.init then
+    mb.updater = {
+        init = function() end,
+        command = function()
+            chat(167, 'updater.lua is missing from addons/melodiel/ - reinstall it to enable updates.')
+        end,
+    }
+end
 -- Raw window focus, ignoring pause_on_unfocus (ownership follows the
 -- focused client even if the user disabled focus-pause).
 function mb.raw_focused()
@@ -3873,6 +3885,7 @@ local function print_help()
     chat(207, '  skins - list available browser skins')
     chat(207, '  reload - rescan sounds/ and rebuild the catalog')
     chat(207, '  helper [start|autostart on|off] - helper status / start it / auto-start toggle')
+    chat(207, '  update [auto on|off] - check GitHub for a newer version now / daily auto-check toggle')
     chat(207, '  help - this list')
 end
 
@@ -4089,6 +4102,8 @@ windower.register_event('addon command', function(cmd, ...)
         else
             chat(167, 'Usage: //mel helper [start|autostart on|off]')
         end
+    elseif cmd == 'update' then
+        mb.updater.command(args)
     else
         chat(167, 'Unknown command "' .. cmd .. '". Try //mel help.')
     end
@@ -4144,4 +4159,8 @@ do
     mel_apply_skin(settings.skin or 'default', true)
     chat(207, 'Browser skin: ' .. (mel_skin.name or 'default')
         .. '. //mel skin <name> to switch, //mel skins to list.')
+
+    -- GitHub auto-update: daily check ~15s after load (see updater.lua).
+    mb.updater.init{repo = 'melodiel', version = _addon.version,
+        reload_name = 'melodiel', prefix = 'Melodiel'}
 end

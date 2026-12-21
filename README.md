@@ -1,6 +1,6 @@
 # Melodiel
 
-**Version 1.7.7** (helper 1.2) — dynamic zone / battle / boss music for
+**Version 1.7.8** (helper 1.2) — dynamic zone / battle / boss music for
 Final Fantasy XI on [Windower 4](https://www.windower.net/).
 
 Melodiel replaces the game's music with your own tracks: a day and night
@@ -112,9 +112,35 @@ the region repeats), and display titles in `sounds/titles.txt`
 | `//mel skin [name]` / `//mel skins` | Switch / list browser skins |
 | `//mel reload` | Rescan `sounds/` and rebuild the catalog |
 | `//mel helper [start\|autostart on\|off]` | Helper status / start it / auto-start toggle |
+| `//mel update [auto on\|off]` | Check GitHub for a newer version now / daily auto-check toggle |
 | `//mel help` | Command list in chat |
 
 Settings persist per character.
+
+## Auto-update
+
+Melodiel checks GitHub for a newer version once a day, about 15 seconds
+after it loads. If one is found, the updated Lua files are downloaded,
+syntax-checked, installed (the previous copies are kept beside them as
+`.bak` files), and the addon reloads itself. Nothing is printed when
+you are already up to date.
+
+- `//mel update` — check right now.
+- `//mel update auto off` — turn the daily check off
+  (`//mel update auto on` turns it back on). The setting is stored in
+  `data/update_state.txt` in the addon folder and shared between
+  multibox clients, so only one client checks per day.
+
+Only Lua files auto-update (`melodiel.lua`, `updater.lua`, and the
+browser skins). The helper programs (`melodiel_helper.exe`,
+`libs/_MelodielHelper.dll`) are never auto-updated — update those by
+hand from a release asset. Your `sounds/` folder (music, `titles.txt`,
+`loops.txt`) is never touched.
+
+Release checklist (maintainers): bump `_addon.version` in
+`addon/melodiel.lua` **and** the `version` line in `update.txt`
+together, or clients will not see the update. `update.txt` lists every
+auto-updated file as `<path in repo> <path in addon folder>`.
 
 ## Repo layout
 
@@ -124,3 +150,4 @@ Settings persist per character.
   (MinHook vendored under `helper/minhook/`, MIT license).
 - `PROTOCOL.md` — the addon↔helper UDP protocol.
 - `CHANGELOG.md` — version history.
+- `update.txt` — auto-update manifest (version + Lua files to install).
