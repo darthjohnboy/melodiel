@@ -2,6 +2,8 @@
 
 > Boss music, because that crab earned it.
 
+![Melodiel in game](screenshot.png)
+
 **Version 1.7.8** (helper 1.2) — dynamic zone / battle / boss music for
 Final Fantasy XI on [Windower 4](https://www.windower.net/).
 
