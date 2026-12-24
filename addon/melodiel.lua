@@ -39,7 +39,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.8.3'
+_addon.version = '1.8.4'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -1612,7 +1612,18 @@ function mb.become_owner(took_over)
     playing.zone.file = nil
     playing.battle.file = nil
     cancel_fades()
-    focus_paused = false
+    -- v1.8.4: taking over while unfocused (stale lock from a crashed/
+    -- throttled owner) must silence whatever the previous owner left
+    -- playing in the helper. Our playing.* is nil, so check_focus
+    -- alone would never PAUSE it and music played out of focus.
+    if not game_focused() then
+        udp_send('PAUSE zone')
+        udp_send('PAUSE battle')
+        focus_paused = true
+        focus_pause_reassert_at = os.clock() + 1
+    else
+        focus_paused = false
+    end
     helper_ok = false
     ping_sent_at = nil
     last_ping = os.clock() - 10  -- force immediate PING next tick
@@ -1717,12 +1728,12 @@ local function check_focus()
         -- resume side must wait for them to end.
         local now = os.clock()
         if not focus_paused or now >= focus_pause_reassert_at then
-            if playing.zone.file then
-                udp_send('PAUSE zone')
-            end
-            if playing.battle.file then
-                udp_send('PAUSE battle')
-            end
+            -- v1.8.4: PAUSE both aliases unconditionally. Gating on
+            -- playing.*.file missed helper playback this instance did
+            -- not start (previous multibox owner / helper resync),
+            -- which then kept playing while unfocused.
+            udp_send('PAUSE zone')
+            udp_send('PAUSE battle')
             focus_paused = true
             focus_pause_reassert_at = now + 1
         end

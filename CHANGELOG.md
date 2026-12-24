@@ -1,5 +1,15 @@
 # Melodiel changelog
 
+## v1.8.4 - 2026-12-24: unfocused playback after multibox takeover fixed
+
+- Music could keep playing while no game window was focused after
+  ownership moved between clients. The new owner forgot the previous
+  client's track, so its focus check never told the helper to pause
+  what was already playing. Taking over while unfocused now pauses
+  playback immediately, and the focus check pauses both music
+  channels whether or not this client started the current track.
+  Helper 1.3 unchanged.
+
 ## v1.8.3 - 2026-12-23: Discord app id out of config settings entirely
 
 - 1.8.2's fix did not take: the rounded numeric id sat in the
