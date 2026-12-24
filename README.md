@@ -4,7 +4,7 @@
 
 ![Melodiel in game](screenshot.png)
 
-**Version 1.8.1** (helper 1.3) — dynamic zone / battle / boss music for
+**Version 1.8.2** (helper 1.3) — dynamic zone / battle / boss music for
 Final Fantasy XI on [Windower 4](https://www.windower.net/).
 
 Melodiel replaces the game's music with your own tracks: a day and night

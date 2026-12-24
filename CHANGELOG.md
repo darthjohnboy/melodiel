@@ -1,5 +1,18 @@
 # Melodiel changelog
 
+## v1.8.2 - 2026-12-23: Discord app id settings warning fixed
+
+- Fixes the load warnings "Could not safely merge values for
+  'global/discord_app_id' ... got number (1.5854738677182e+18)" and
+  "Mismatched setting types for key 'discord_app_id'". Windower's
+  config XML parses a bare digit string back as a Lua number, rounding
+  the 19-digit id and mismatching the string default. The id is now
+  stored prefixed (`id:<digits>`), coerced on every save, and existing
+  settings are migrated once on load: an exact digit string is kept, an
+  empty or already-rounded numeric value falls back to the public
+  Melodiel id (re-run `//mel discord id <application_id>` to restore a
+  custom app). No behaviour change otherwise; helper 1.3 unchanged.
+
 ## v1.8.1 - 2026-12-23: public Discord app id built in
 
 - The public Melodiel Discord application id is now the default, so

@@ -39,7 +39,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.8.1'
+_addon.version = '1.8.2'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -74,9 +74,14 @@ local defaults = T{
     pause_on_unfocus = true,    -- pause the cover when the game window loses focus
     announce_track = true,      -- print the song name to chat when a track starts (v1.7.7)
     discord = false,            -- Discord Rich Presence now-playing; off by default (opt-in)
-    discord_app_id = '1585473867718205492',  -- public Melodiel app id, baked in (v1.8.1):
+    discord_app_id = 'id:1585473867718205492', -- public Melodiel app id, baked in (v1.8.1):
                                 -- users just run //mel discord on, no developer portal.
                                 -- Override with your own: //mel discord id <application_id>
+                                -- The 'id:' prefix is load-bearing (v1.8.2): Windower's
+                                -- config XML parses a bare digit string back as a Lua
+                                -- number, which loses precision at 19 digits
+                                -- (1.5854738677182e+18) and warns on every load about
+                                -- merging a number into this string default.
     autostart_helper = true,    -- start melodiel_helper.exe automatically when it is not responding
     disabled_zones = T{},        -- canonical zone ids where the user turned the addon off
     ui_pos = { x = 100, y = 100 }, -- browser panel position (draggable, persists)
@@ -89,15 +94,37 @@ end
 if settings.autostart_helper == nil then
     settings.autostart_helper = true
 end
--- v1.8.1: settings saved by v1.8.0 hold an empty discord_app_id, which
--- would override the baked-in public default. Fill it in; a user's own
--- id set via //mel discord id is non-empty and left alone.
-if not tostring(settings.discord_app_id or ''):match('^%d+$') then
-    settings.discord_app_id = '1585473867718205492'
+-- Discord app id, stored as 'id:<digits>' (see the default above).
+-- Returns just the digits, or '' when unset/corrupt. A saved NUMBER is
+-- unrecoverable -- the XML round-trip already rounded it -- so it reads
+-- as unset and the migration below replaces it with the public id.
+local DISCORD_PUBLIC_APP_ID = '1585473867718205492'
+local function discord_app_id()
+    local v = settings.discord_app_id
+    if type(v) ~= 'string' then
+        return ''
+    end
+    return v:match('^id:(%d+)$') or v:match('^(%d+)$') or ''
 end
 
 local function save_settings()
+    -- Coerce before every save so the file never holds bare digits (or
+    -- a number) for this key again: keep a valid id, else public default.
+    local digits = discord_app_id()
+    settings.discord_app_id = 'id:' .. (digits ~= '' and digits or DISCORD_PUBLIC_APP_ID)
     pcall(config.save, settings)
+end
+
+-- Migration (v1.8.1/v1.8.2): settings saved by v1.8.0 hold an empty id,
+-- and v1.8.1's bare-digit id reloads as a rounded number (the load
+-- warning). Rewrite anything that is not already 'id:<digits>' once, so
+-- the next load merges string-into-string with no warning. A user's own
+-- id survives if it is still an exact digit string; a rounded number
+-- cannot be un-rounded, so it falls back to the public id (re-run
+-- //mel discord id <application_id> to restore a custom one).
+if type(settings.discord_app_id) ~= 'string'
+    or not settings.discord_app_id:match('^id:%d+$') then
+    save_settings()
 end
 
 -- ================================ constants ===============================
@@ -830,7 +857,7 @@ function mb.discord_update(force)
     if not mb.is_owner then
         return
     end
-    local app_id = tostring(settings.discord_app_id or '')
+    local app_id = discord_app_id()
     if not settings.discord or not app_id:match('^%d+$') then
         if mb.discord_last ~= nil then
             mb.discord_last = nil
@@ -3935,7 +3962,7 @@ local function print_status()
         chat(207, 'Not logged in.')
     end
     chat(207, 'Discord presence: ' .. (settings.discord and 'on' or 'off')
-        .. ', app id: ' .. ((settings.discord_app_id and settings.discord_app_id ~= '') and 'set' or 'not set'))
+        .. ', app id: ' .. (discord_app_id() ~= '' and 'set' or 'not set'))
     chat(207, 'Zone track: ' .. ui_display_name(playing.zone.file))
     chat(207, 'Battle track: ' .. ui_display_name(playing.battle.file))
     chat(207, 'Engine BGM (saved at zone-in): day ' .. tostring(saved_bgm.day)
@@ -4085,7 +4112,7 @@ windower.register_event('addon command', function(cmd, ...)
         if sub == 'id' then
             local id = tostring(args[2] or '')
             if id:match('^%d+$') and #id >= 17 then
-                settings.discord_app_id = id
+                settings.discord_app_id = 'id:' .. id
                 settings.discord = true
                 save_settings()
                 mb.discord_last = nil
@@ -4096,8 +4123,8 @@ windower.register_event('addon command', function(cmd, ...)
             end
         elseif sub == 'on' or sub == 'off' or sub == 'toggle' then
             local on = sub == 'on' or (sub == 'toggle' and not settings.discord)
-            if on and not tostring(settings.discord_app_id or ''):match('^%d+$') then
-                settings.discord_app_id = '1585473867718205492'
+            if on and discord_app_id() == '' then
+                settings.discord_app_id = 'id:' .. DISCORD_PUBLIC_APP_ID
             end
             do
                 settings.discord = on
@@ -4107,7 +4134,7 @@ windower.register_event('addon command', function(cmd, ...)
             end
         elseif sub == 'status' then
             chat(207, 'Discord Rich Presence ' .. (settings.discord and 'on' or 'off')
-                .. ', app id ' .. ((settings.discord_app_id and settings.discord_app_id ~= '') and 'set' or 'not set')
+                .. ', app id ' .. (discord_app_id() ~= '' and 'set' or 'not set')
                 .. '. //mel discord on|off to toggle, //mel discord id <application_id> to override with your own app.')
         else
             chat(167, 'Usage: //mel discord [on|off|toggle|status|id <application_id>]')
