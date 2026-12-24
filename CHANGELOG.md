@@ -1,5 +1,16 @@
 # Melodiel changelog
 
+## v1.8.1 - 2026-12-23: public Discord app id built in
+
+- The public Melodiel Discord application id is now the default, so
+  Rich Presence is just `//mel discord on` - no developer portal,
+  no per-user application. Still off by default (opt-in);
+  `//mel discord on|off|toggle|status` unchanged, and
+  `//mel discord id <application_id>` still overrides with your own
+  app if you want your own name/icon. Settings saved by v1.8.0 with
+  an empty id are filled in automatically. Helper 1.3 still required
+  (swap by hand, as in 1.8.0).
+
 ## v1.8.0 - 2026-12-23: Discord Rich Presence (helper 1.3)
 
 - Optional Discord Rich Presence: profile shows current track

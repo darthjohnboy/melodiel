@@ -39,7 +39,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.8.0'
+_addon.version = '1.8.1'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -73,11 +73,10 @@ local defaults = T{
     -- there; real cutscene scores are caught by MelodielHelper (.bgw) instead.
     pause_on_unfocus = true,    -- pause the cover when the game window loses focus
     announce_track = true,      -- print the song name to chat when a track starts (v1.7.7)
-    discord = false,            -- Discord Rich Presence now-playing (v1.8.0); off until an app id is set
-    discord_app_id = '',        -- PLACEHOLDER: paste your Discord Application ID here, or in game:
-                                --   //mel discord id <application_id>
-                                -- Create one free at discord.com/developers -> New Application
-                                -- named "Melodiel" -> copy its Application ID (a long number).
+    discord = false,            -- Discord Rich Presence now-playing; off by default (opt-in)
+    discord_app_id = '1585473867718205492',  -- public Melodiel app id, baked in (v1.8.1):
+                                -- users just run //mel discord on, no developer portal.
+                                -- Override with your own: //mel discord id <application_id>
     autostart_helper = true,    -- start melodiel_helper.exe automatically when it is not responding
     disabled_zones = T{},        -- canonical zone ids where the user turned the addon off
     ui_pos = { x = 100, y = 100 }, -- browser panel position (draggable, persists)
@@ -89,6 +88,12 @@ if type(settings.disabled_zones) ~= 'table' then
 end
 if settings.autostart_helper == nil then
     settings.autostart_helper = true
+end
+-- v1.8.1: settings saved by v1.8.0 hold an empty discord_app_id, which
+-- would override the baked-in public default. Fill it in; a user's own
+-- id set via //mel discord id is non-empty and left alone.
+if not tostring(settings.discord_app_id or ''):match('^%d+$') then
+    settings.discord_app_id = '1585473867718205492'
 end
 
 local function save_settings()
@@ -3930,7 +3935,7 @@ local function print_status()
         chat(207, 'Not logged in.')
     end
     chat(207, 'Discord presence: ' .. (settings.discord and 'on' or 'off')
-        .. ', app id: ' .. ((settings.discord_app_id and settings.discord_app_id ~= '') and 'set' or 'NOT SET - //mel discord id <application_id>'))
+        .. ', app id: ' .. ((settings.discord_app_id and settings.discord_app_id ~= '') and 'set' or 'not set'))
     chat(207, 'Zone track: ' .. ui_display_name(playing.zone.file))
     chat(207, 'Battle track: ' .. ui_display_name(playing.battle.file))
     chat(207, 'Engine BGM (saved at zone-in): day ' .. tostring(saved_bgm.day)
@@ -4087,13 +4092,14 @@ windower.register_event('addon command', function(cmd, ...)
                 mb.discord_update(true)
                 chat(207, 'Discord application id saved, Rich Presence on. Needs helper 1.3+ and Discord running on this PC - check your Discord profile.')
             else
-                chat(167, 'Usage: //mel discord id <application_id> - the long number from discord.com/developers (New Application "Melodiel" -> Application ID).')
+                chat(167, 'Usage: //mel discord id <application_id> - optional override with your own Discord application id (the public Melodiel id is built in; //mel discord on is enough). Your own app: discord.com/developers (New Application "Melodiel" -> Application ID).')
             end
         elseif sub == 'on' or sub == 'off' or sub == 'toggle' then
             local on = sub == 'on' or (sub == 'toggle' and not settings.discord)
             if on and not tostring(settings.discord_app_id or ''):match('^%d+$') then
-                chat(167, 'No Discord application id yet. Go to discord.com/developers, New Application named Melodiel, copy the Application ID, then: //mel discord id <that number>')
-            else
+                settings.discord_app_id = '1585473867718205492'
+            end
+            do
                 settings.discord = on
                 save_settings()
                 mb.discord_update(true)
@@ -4102,7 +4108,7 @@ windower.register_event('addon command', function(cmd, ...)
         elseif sub == 'status' then
             chat(207, 'Discord Rich Presence ' .. (settings.discord and 'on' or 'off')
                 .. ', app id ' .. ((settings.discord_app_id and settings.discord_app_id ~= '') and 'set' or 'not set')
-                .. '. //mel discord id <application_id> to set it, //mel discord on|off to toggle.')
+                .. '. //mel discord on|off to toggle, //mel discord id <application_id> to override with your own app.')
         else
             chat(167, 'Usage: //mel discord [on|off|toggle|status|id <application_id>]')
         end
