@@ -1,5 +1,22 @@
 # Melodiel changelog
 
+## v1.8.0 - 2026-12-23: Discord Rich Presence (helper 1.3)
+
+- Optional Discord Rich Presence: profile shows current track
+  (details), zone (state), and elapsed time. Off by default until an
+  application id is set: discord.com/developers -> New Application
+  "Melodiel" -> copy Application ID -> `//mel discord id <number>`.
+  Toggle `//mel discord on|off`, check `//mel discord status`.
+- Helper 1.3 does the Discord IPC named-pipe work
+  (`discord-ipc-0`..`9`, handshake + `SET_ACTIVITY`, auto-reconnect if
+  Discord restarts, clear on unload/off). Lua sends one tab-separated
+  `DISCORD` line over the existing UDP channel on track/zone change;
+  owner-only, so multibox presence follows the focused client.
+- Auto-update delivers the Lua only, as always: **swap in helper 1.3
+  by hand** (close the old helper window, replace
+  `melodiel_helper.exe`, reload) or presence commands just error in
+  chat and music keeps working.
+
 ## v1.7.8 - 2026-12-20: GitHub auto-update
 
 - New shared `updater.lua` beside `melodiel.lua`: checks the

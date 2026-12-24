@@ -43,6 +43,12 @@ as a Windower addon.
 - **Now-playing announcements** — the song name prints to chat when a track
   starts (zone-in, day/night change, battle/boss). Toggle with
   `//mel announce off`.
+- **Discord Rich Presence** (optional, off by default) — your Discord
+  profile shows the current track and zone ("Now playing: … / King
+  Ranperre's Tomb", with elapsed time). Needs helper 1.3+ and a free
+  Discord application id: go to discord.com/developers, **New
+  Application** named `Melodiel`, copy its **Application ID**, then in
+  game `//mel discord id <that number>`. Toggle with `//mel discord off`.
 - **In-game browser** (`//mel ui`) — a draggable, clickable panel to browse
   zones/tracks/bosses, preview tracks, and flip settings, with switchable
   skins (`default`, `ffxi`, `xiv`, `ff1`).
@@ -111,6 +117,7 @@ the region repeats), and display titles in `sounds/titles.txt`
 | `//mel delay <seconds>` | Battle start delay (default 3s) |
 | `//mel zone [on\|off\|toggle]` | Turn music on/off for the current zone |
 | `//mel announce [on\|off\|toggle]` | Print the song name to chat when a track starts (default on) |
+| `//mel discord [on\|off\|toggle\|status\|id <application_id>]` | Discord Rich Presence now-playing (default off, needs an application id) |
 | `//mel status` | Zone, current tracks, helper state, and which client owns music when multiboxing |
 | `//mel ui` | Toggle the in-game browser (`//mel ui help` for browser keys) |
 | `//mel skin [name]` / `//mel skins` | Switch / list browser skins |

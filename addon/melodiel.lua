@@ -39,7 +39,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.7.8'
+_addon.version = '1.8.0'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -73,6 +73,11 @@ local defaults = T{
     -- there; real cutscene scores are caught by MelodielHelper (.bgw) instead.
     pause_on_unfocus = true,    -- pause the cover when the game window loses focus
     announce_track = true,      -- print the song name to chat when a track starts (v1.7.7)
+    discord = false,            -- Discord Rich Presence now-playing (v1.8.0); off until an app id is set
+    discord_app_id = '',        -- PLACEHOLDER: paste your Discord Application ID here, or in game:
+                                --   //mel discord id <application_id>
+                                -- Create one free at discord.com/developers -> New Application
+                                -- named "Melodiel" -> copy its Application ID (a long number).
     autostart_helper = true,    -- start melodiel_helper.exe automatically when it is not responding
     disabled_zones = T{},        -- canonical zone ids where the user turned the addon off
     ui_pos = { x = 100, y = 100 }, -- browser panel position (draggable, persists)
@@ -663,6 +668,8 @@ local mb = {
     announced = false,
     was_owner = false,
     last_announced = nil,  -- last file printed to chat (v1.7.7 dedupe)
+    discord_last = nil,    -- last presence key sent to helper (v1.8.0 dedupe)
+    discord_started = nil, -- os.time() the current presence track started
     stale = 6,  -- seconds without heartbeat = owner gone
     lock_path = ((os.getenv('TEMP') or windower.addon_path)
         :gsub('[/\\]+$', '')) .. '\\melodiel_owner.lock',
@@ -804,6 +811,64 @@ local function udp_send(msg)
         return
     end
     pcall(function() udp:send(msg) end)
+end
+
+-- v1.8.0: Discord Rich Presence. The helper (1.3+) owns the Discord IPC
+-- named pipe; Lua just sends one tab-separated line over the existing UDP
+-- channel whenever the audible track / zone changes (deduped here, and
+-- re-checked once a second from the STATUS poll so zone changes and
+-- fade-out stops land too). Owner-only via udp_send, like all helper
+-- traffic, so multibox presence follows the focused client.
+--   DISCORD\t<app_id>\t<details>\t<state>\t<start_epoch>
+--   DISCORD_CLEAR
+function mb.discord_update(force)
+    if not mb.is_owner then
+        return
+    end
+    local app_id = tostring(settings.discord_app_id or '')
+    if not settings.discord or not app_id:match('^%d+$') then
+        if mb.discord_last ~= nil then
+            mb.discord_last = nil
+            udp_send('DISCORD_CLEAR')
+        end
+        return
+    end
+    local alias = playing.battle.file and 'battle' or 'zone'
+    local file = playing[alias].file
+    local details
+    if file then
+        local name = title_for_file(file)
+        if not name then
+            name = (file:match('([^\\]+)$') or file)
+                :gsub('%.[^.]+$', ''):gsub('_', ' ')
+        end
+        details = (alias == 'battle' and 'Battle: ' or 'Now playing: ') .. name
+    else
+        details = "Exploring Vana'diel"
+    end
+    local info = windower.ffxi.get_info()
+    local zid = info and info.zone or nil
+    local state = "Final Fantasy XI"
+    if zid then
+        local ok, z = pcall(function() return res.zones and res.zones[zid] end)
+        state = (ok and type(z) == 'table' and z.en) or ('Zone ' .. zid)
+        if info.mog_house then
+            state = 'Mog House'
+        end
+    end
+    local key = app_id .. '|' .. details .. '|' .. state
+    if not force and mb.discord_last == key then
+        return
+    end
+    if mb.discord_last ~= key then
+        mb.discord_started = os.time()
+    end
+    mb.discord_last = key
+    local function clean(t)
+        return (tostring(t):gsub('[\t\r\n]', ' ')):sub(1, 128)
+    end
+    udp_send('DISCORD\t' .. app_id .. '\t' .. clean(details) .. '\t'
+        .. clean(state) .. '\t' .. tostring(mb.discord_started or os.time()))
 end
 
 local function udp_ping(now)
@@ -1028,6 +1093,7 @@ play_alias = function(alias, file, vol, fade_in)
         focus_paused = true
     end
     mb.announce(alias, file)
+    mb.discord_update()
 end
 
 -- Play a track's loop region on repeat (helper PLAYLOOP). Used after the
@@ -2198,6 +2264,7 @@ windower.register_event('prerender', function()
     if mb.is_owner and (now - last_status_poll) >= STATUS_INTERVAL then
         last_status_poll = now
         udp_send('STATUS')
+        mb.discord_update()
     end
 
     if mb.is_owner then
@@ -2226,6 +2293,7 @@ windower.register_event('zone change', function(new_zone, old_zone)
     -- Force a re-selection on the next tick (the 0x00A handler has already
     -- cleared cutscene state and suppressed the engine slots).
     last_selection = 0
+    mb.discord_update()
 end)
 
 windower.register_event('unload', function()
@@ -2239,6 +2307,8 @@ windower.register_event('unload', function()
     -- second. Single-box, the helper simply idles (no audio) and the
     -- next load reuses it. A non-owner unload touches nothing.
     if mb.is_owner then
+        udp_send('DISCORD_CLEAR')
+        mb.discord_last = nil
         udp_send('STOP zone')
         udp_send('STOP battle')
         local lock = mb.read_lock()
@@ -3859,6 +3929,8 @@ local function print_status()
     else
         chat(207, 'Not logged in.')
     end
+    chat(207, 'Discord presence: ' .. (settings.discord and 'on' or 'off')
+        .. ', app id: ' .. ((settings.discord_app_id and settings.discord_app_id ~= '') and 'set' or 'NOT SET - //mel discord id <application_id>'))
     chat(207, 'Zone track: ' .. ui_display_name(playing.zone.file))
     chat(207, 'Battle track: ' .. ui_display_name(playing.battle.file))
     chat(207, 'Engine BGM (saved at zone-in): day ' .. tostring(saved_bgm.day)
@@ -3880,6 +3952,7 @@ local function print_help()
     chat(207, '  zone [on|off|toggle] - toggle music for the current zone')
     chat(207, '  status - show zone, tracks, helper state')
     chat(207, '  announce [on|off|toggle] - print song name to chat on track start (current ' .. (settings.announce_track ~= false and 'on' or 'off') .. ')')
+    chat(207, '  discord [on|off|toggle|status|id <application_id>] - Discord Rich Presence now-playing (current ' .. (settings.discord and 'on' or 'off') .. ')')
     chat(207, '  ui - toggle the in-game browser (//mel ui help for browser keys)')
     chat(207, '  skin [name] - switch the browser skin (current: ' .. (mel_skin and mel_skin.name or 'default') .. ')')
     chat(207, '  skins - list available browser skins')
@@ -4001,6 +4074,37 @@ windower.register_event('addon command', function(cmd, ...)
             chat(207, 'Song name announcements ' .. (settings.announce_track and 'on' or 'off') .. '.')
         else
             chat(167, 'Usage: //mel announce [on|off|toggle]')
+        end
+    elseif cmd == 'discord' then
+        local sub = args[1] and args[1]:lower() or 'status'
+        if sub == 'id' then
+            local id = tostring(args[2] or '')
+            if id:match('^%d+$') and #id >= 17 then
+                settings.discord_app_id = id
+                settings.discord = true
+                save_settings()
+                mb.discord_last = nil
+                mb.discord_update(true)
+                chat(207, 'Discord application id saved, Rich Presence on. Needs helper 1.3+ and Discord running on this PC - check your Discord profile.')
+            else
+                chat(167, 'Usage: //mel discord id <application_id> - the long number from discord.com/developers (New Application "Melodiel" -> Application ID).')
+            end
+        elseif sub == 'on' or sub == 'off' or sub == 'toggle' then
+            local on = sub == 'on' or (sub == 'toggle' and not settings.discord)
+            if on and not tostring(settings.discord_app_id or ''):match('^%d+$') then
+                chat(167, 'No Discord application id yet. Go to discord.com/developers, New Application named Melodiel, copy the Application ID, then: //mel discord id <that number>')
+            else
+                settings.discord = on
+                save_settings()
+                mb.discord_update(true)
+                chat(207, 'Discord Rich Presence ' .. (on and 'on.' or 'off.'))
+            end
+        elseif sub == 'status' then
+            chat(207, 'Discord Rich Presence ' .. (settings.discord and 'on' or 'off')
+                .. ', app id ' .. ((settings.discord_app_id and settings.discord_app_id ~= '') and 'set' or 'not set')
+                .. '. //mel discord id <application_id> to set it, //mel discord on|off to toggle.')
+        else
+            chat(167, 'Usage: //mel discord [on|off|toggle|status|id <application_id>]')
         end
     elseif cmd == 'ui' then
         local sub = args[1] and args[1]:lower() or ''

@@ -8,7 +8,7 @@ address/port.
 
 | Command | Reply | Meaning |
 |---|---|---|
-| `PING` | `PONG melodiel 1.2` | Liveness check. Addon sends on load; if no PONG within ~2s, warn the user the helper is not running. |
+| `PING` | `PONG melodiel 1.3` | Liveness check. Addon sends on load; if no PONG within ~2s, warn the user the helper is not running. |
 | `PLAY <alias> <full_path> <volume>` | `OK <alias>` / `ERR <msg>` | Play a file on an alias. `alias` = `zone` or `battle`. `full_path` = absolute path to .mp3 or .wav (may contain spaces; it is everything between the alias and the final volume token). `volume` = 0-1000 (500 = Melodiel default). Stops/closes any previous file on that alias first, then opens and plays from the start. |
 | `PLAYLOOP <alias> <full_path> <start_ms> <end_ms> <volume>` | `OK <alias>` / `ERR <msg>` | Play a loop region. Plays from `<start_ms>` to `<end_ms>` (milliseconds) once; the helper re-plays that range whenever it ends (manual looping — see below). `<end_ms>` of 0 means to the end of the file. If the file is already open on the alias it is reused (no close/reopen gap); otherwise it is opened first. Used by the addon after a track's intro has played once, so the main section loops instead of restarting. |
 | `STOP <alias>` | `OK <alias>` / `ERR <msg>` | Stop and close the alias. |
@@ -16,6 +16,8 @@ address/port.
 | `RESUME <alias>` | `OK <alias>` / `ERR <msg>` | Resume the alias. |
 | `VOLUME <alias> <volume>` | `OK <alias>` / `ERR <msg>` | Set volume 0-1000 on a playing alias. Used for fades and ducking. |
 | `STATUS` | `STATUS zone:<mode>:<file> battle:<mode>:<file>` | `mode` = `playing` / `paused` / `stopped` (from MCI `status <alias> mode`). `file` = current file path or `-` if none. Addon polls this to detect a finished track (for idle replay). |
+| `DISCORD\t<app_id>\t<details>\t<state>\t<start_epoch>` | `OK discord` / `ERR discord ...` | Discord Rich Presence (helper 1.3+). Tab-separated. Helper opens the Discord IPC named pipe (`discord-ipc-0`..`9`), handshakes with `<app_id>`, and sends `SET_ACTIVITY` (details = track, state = zone, timestamps.start = start_epoch). Reconnects automatically if Discord restarts; identical repeats are deduped. |
+| `DISCORD_CLEAR` | `OK discord` | Clear the Rich Presence activity (addon unload / `//mel discord off`). |
 | `QUIT` | (helper exits) | Sent by the addon in its `unload` handler, so melodiel_helper.exe shuts down with FFXI. The helper stops/closes both aliases and exits. |
 
 ## MCI aliases (inside the helper)

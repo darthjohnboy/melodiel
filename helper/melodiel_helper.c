@@ -20,7 +20,7 @@
  * Protocol (UDP, 127.0.0.1 port 5060, one ASCII line per datagram):
  *
  *   PING
- *     -> PONG melodiel 1.2
+ *     -> PONG melodiel 1.3
  *
  *   PLAY <alias> <full_path> <volume>
  *     alias:  "zone" or "battle"
@@ -47,6 +47,13 @@
  *   RESUME <alias>   resume the alias
  *   VOLUME <alias> <volume>   set volume 0-1000 on a playing alias
  *     -> OK <alias>  |  ERR <message>
+ *
+ *   DISCORD\t<app_id>\t<details>\t<state>\t<start_epoch>   (v1.3)
+ *     Discord Rich Presence: helper opens the Discord IPC named pipe
+ *     (discord-ipc-0..9), handshakes with app_id, SET_ACTIVITY with
+ *     details=track, state=zone, timestamps.start=start_epoch.
+ *     Auto-reconnects if Discord restarts. Tab-separated (fields may
+ *     contain spaces). DISCORD_CLEAR clears the activity.
  *
  *   STATUS
  *     -> STATUS zone:<mode>:<file> battle:<mode>:<file>
@@ -539,6 +546,231 @@ static void poll_loops(void)
     }
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Discord Rich Presence (v1.3)                                        */
+/*                                                                     */
+/* The Lua addon sends DISCORD lines over UDP; the helper owns the     */
+/* Discord IPC named pipe (\\.\pipe\discord-ipc-N). Framing: u32 LE    */
+/* opcode + u32 LE length + JSON. Opcode 0 = handshake                 */
+/* {"v":1,"client_id":"<app_id>"}, opcode 1 = SET_ACTIVITY frame.      */
+/* Discord may not be running yet / may restart: connection is lazy,   */
+/* retried every 15s while presence is wanted, and the last activity  */
+/* is re-sent on reconnect. Sends are floored at one per 4s (Discord   */
+/* rate-limits presence updates); the addon already dedupes, so this   */
+/* only coalesces zone/battle flip-flops.                              */
+/* ------------------------------------------------------------------ */
+
+static HANDLE g_discord_pipe = INVALID_HANDLE_VALUE;
+static char g_discord_app_id[32] = "";
+static char g_discord_details[160] = "";
+static char g_discord_state[160] = "";
+static long long g_discord_start = 0;
+static int g_discord_wanted = 0;        /* presence should be shown    */
+static int g_discord_pending = 0;       /* activity needs (re)sending  */
+static int g_discord_clear_pending = 0; /* activity:null needs sending */
+static DWORD g_discord_next_retry = 0;
+static DWORD g_discord_last_send = 0;
+static unsigned long g_discord_nonce = 0;
+
+static void discord_disconnect(void)
+{
+    if (g_discord_pipe != INVALID_HANDLE_VALUE) {
+        CloseHandle(g_discord_pipe);
+        g_discord_pipe = INVALID_HANDLE_VALUE;
+    }
+    g_discord_next_retry = GetTickCount() + 15000;
+    if (g_discord_wanted)
+        g_discord_pending = 1; /* re-send after reconnect */
+}
+
+static int discord_write_frame(int opcode, const char *json)
+{
+    unsigned int header[2];
+    header[0] = (unsigned int)opcode;
+    header[1] = (unsigned int)strlen(json);
+    DWORD written = 0;
+    if (!WriteFile(g_discord_pipe, header, sizeof(header), &written, NULL) ||
+        written != sizeof(header))
+        return 0;
+    if (!WriteFile(g_discord_pipe, json, header[1], &written, NULL) ||
+        written != header[1])
+        return 0;
+    return 1;
+}
+
+static int discord_connect(void)
+{
+    char name[64];
+    for (int i = 0; i <= 9; i++) {
+        snprintf(name, sizeof(name), "\\\\.\\pipe\\discord-ipc-%d", i);
+        HANDLE h = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE)
+            continue;
+        g_discord_pipe = h;
+        char hs[96];
+        snprintf(hs, sizeof(hs), "{\"v\":1,\"client_id\":\"%s\"}",
+                 g_discord_app_id);
+        if (!discord_write_frame(0, hs)) {
+            discord_disconnect();
+            return 0;
+        }
+        printf("[melodiel_helper] Discord IPC connected (%s)\n", name);
+        fflush(stdout);
+        return 1;
+    }
+    g_discord_next_retry = GetTickCount() + 15000;
+    return 0;
+}
+
+/* JSON-escape src into dst (quotes, backslash, control chars). */
+static void discord_json_escape(char *dst, size_t cap, const char *src)
+{
+    size_t w = 0;
+    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+        const char *esc = NULL;
+        char ubuf[8];
+        if (*p == '"') esc = "\\\"";
+        else if (*p == '\\') esc = "\\\\";
+        else if (*p < 0x20) {
+            snprintf(ubuf, sizeof(ubuf), "\\u%04x", *p);
+            esc = ubuf;
+        }
+        if (esc) {
+            size_t n = strlen(esc);
+            if (w + n + 1 > cap) break;
+            memcpy(dst + w, esc, n);
+            w += n;
+        } else {
+            if (w + 2 > cap) break;
+            dst[w++] = (char)*p;
+        }
+    }
+    dst[w] = '\0';
+}
+
+static void discord_send_activity(void)
+{
+    char json[1200];
+    if (g_discord_clear_pending) {
+        snprintf(json, sizeof(json),
+                 "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%lu,"
+                 "\"activity\":null},\"nonce\":\"%lu\"}",
+                 (unsigned long)GetCurrentProcessId(), ++g_discord_nonce);
+    } else {
+        char details[512], state[512];
+        discord_json_escape(details, sizeof(details), g_discord_details);
+        discord_json_escape(state, sizeof(state), g_discord_state);
+        snprintf(json, sizeof(json),
+                 "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%lu,"
+                 "\"activity\":{\"details\":\"%s\",\"state\":\"%s\","
+                 "\"timestamps\":{\"start\":%lld}}},\"nonce\":\"%lu\"}",
+                 (unsigned long)GetCurrentProcessId(), details, state,
+                 g_discord_start, ++g_discord_nonce);
+    }
+    if (!discord_write_frame(1, json)) {
+        discord_disconnect();
+        return;
+    }
+    g_discord_last_send = GetTickCount();
+    g_discord_pending = 0;
+    g_discord_clear_pending = 0;
+}
+
+/* Called every main-loop tick (100ms): drain Discord replies (READY /
+ * SET_ACTIVITY acks, discarded), reconnect when due, send pending
+ * presence subject to the 4s floor. Never blocks the audio loop:
+ * PeekNamedPipe only, reads only what is already there. */
+static void poll_discord(void)
+{
+    if (g_discord_pipe != INVALID_HANDLE_VALUE) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(g_discord_pipe, NULL, 0, NULL, &avail, NULL)) {
+            discord_disconnect(); /* Discord closed / restarted */
+        } else if (avail > 0) {
+            char buf[4096];
+            DWORD got = 0;
+            DWORD want = avail < sizeof(buf) ? avail : sizeof(buf);
+            if (!ReadFile(g_discord_pipe, buf, want, &got, NULL))
+                discord_disconnect();
+        }
+    }
+    if (!g_discord_wanted && !g_discord_clear_pending)
+        return;
+    if (g_discord_pipe == INVALID_HANDLE_VALUE) {
+        if ((long)(GetTickCount() - g_discord_next_retry) < 0)
+            return;
+        if (!discord_connect())
+            return;
+    }
+    if ((g_discord_pending || g_discord_clear_pending) &&
+        (g_discord_last_send == 0 ||
+         GetTickCount() - g_discord_last_send >= 4000))
+        discord_send_activity();
+}
+
+/* DISCORD\t<app_id>\t<details>\t<state>\t<start_epoch> */
+static void handle_discord(SOCKET s, const struct sockaddr_in *from,
+                           const char *args)
+{
+    char buf[MAX_LINE];
+    strncpy(buf, args, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    char *fields[4];
+    int n = 0;
+    char *p = buf;
+    fields[n++] = p;
+    while (n < 4 && (p = strchr(p, '\t')) != NULL) {
+        *p++ = '\0';
+        fields[n++] = p;
+    }
+    int app_ok = (n == 4 && fields[0][0]);
+    if (app_ok) {
+        for (const char *q = fields[0]; *q; q++)
+            if (!isdigit((unsigned char)*q)) app_ok = 0;
+    }
+    if (!app_ok) {
+        const char *e = "ERR DISCORD needs <app_id>\\t<details>\\t<state>\\t<start_epoch>";
+        sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
+        return;
+    }
+    if (strcmp(g_discord_app_id, fields[0]) != 0) {
+        /* New application id: drop the old pipe, re-handshake. */
+        if (g_discord_pipe != INVALID_HANDLE_VALUE) {
+            CloseHandle(g_discord_pipe);
+            g_discord_pipe = INVALID_HANDLE_VALUE;
+        }
+        g_discord_next_retry = 0;
+        strncpy(g_discord_app_id, fields[0], sizeof(g_discord_app_id) - 1);
+        g_discord_app_id[sizeof(g_discord_app_id) - 1] = '\0';
+    }
+    strncpy(g_discord_details, fields[1], sizeof(g_discord_details) - 1);
+    g_discord_details[sizeof(g_discord_details) - 1] = '\0';
+    strncpy(g_discord_state, fields[2], sizeof(g_discord_state) - 1);
+    g_discord_state[sizeof(g_discord_state) - 1] = '\0';
+    g_discord_start = strtoll(fields[3], NULL, 10);
+    g_discord_wanted = 1;
+    g_discord_clear_pending = 0;
+    g_discord_pending = 1;
+    poll_discord(); /* send now if the 4s floor allows */
+    const char *r = "OK discord";
+    sendto(s, r, (int)strlen(r), 0, (const struct sockaddr *)from, sizeof(*from));
+}
+
+static void handle_discord_clear(SOCKET s, const struct sockaddr_in *from)
+{
+    g_discord_wanted = 0;
+    g_discord_pending = 0;
+    if (g_discord_pipe != INVALID_HANDLE_VALUE) {
+        g_discord_clear_pending = 1;
+        g_discord_last_send = 0; /* clear promptly, ignore the floor */
+        poll_discord();
+    }
+    const char *r = "OK discord";
+    sendto(s, r, (int)strlen(r), 0, (const struct sockaddr *)from, sizeof(*from));
+}
+
 /* ------------------------------------------------------------------ */
 /* Main loop                                                           */
 /* ------------------------------------------------------------------ */
@@ -598,6 +830,7 @@ int main(void)
         /* No packet this tick: just poll the loops and wait again. */
         if (ready == 0) {
             poll_loops();
+            poll_discord();
             continue;
         }
 
@@ -620,6 +853,21 @@ int main(void)
             buf[--n] = '\0';
         if (n == 0) continue;
 
+        /* DISCORD lines are tab-separated and contain spaces inside
+         * fields, so they must be matched before the verb split. */
+        if (strncmp(buf, "DISCORD\t", 8) == 0) {
+            handle_discord(s, &from, buf + 8);
+            poll_loops();
+            poll_discord();
+            continue;
+        }
+        if (strcmp(buf, "DISCORD_CLEAR") == 0) {
+            handle_discord_clear(s, &from);
+            poll_loops();
+            poll_discord();
+            continue;
+        }
+
         /* Split verb from the rest. */
         char *sp = strchr(buf, ' ');
         char verb[32];
@@ -637,7 +885,7 @@ int main(void)
         }
 
         if (_stricmp(verb, "PING") == 0) {
-            const char *r = "PONG melodiel 1.2";
+            const char *r = "PONG melodiel 1.3";
             sendto(s, r, (int)strlen(r), 0, (const struct sockaddr *)&from, sizeof(from));
         } else if (_stricmp(verb, "PLAY") == 0) {
             handle_play(s, &from, args);
@@ -670,8 +918,18 @@ int main(void)
         /* Every iteration ends by polling the loops (a packet may have
          * arrived just as a loop ended). */
         poll_loops();
+        poll_discord();
     }
 
+    /* Clear Discord presence before exiting. */
+    if (g_discord_pipe != INVALID_HANDLE_VALUE) {
+        g_discord_wanted = 0;
+        g_discord_pending = 0;
+        g_discord_clear_pending = 1;
+        discord_send_activity();
+        CloseHandle(g_discord_pipe);
+        g_discord_pipe = INVALID_HANDLE_VALUE;
+    }
     /* Clean up: stop/close both aliases (only if open), close socket. */
     for (int i = 0; i < 2; i++)
         close_alias(&g_aliases[i]);
