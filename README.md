@@ -4,7 +4,7 @@
 
 ![Melodiel in game](screenshot.png)
 
-**Version 1.7.8** (helper 1.2) — dynamic zone / battle / boss music for
+**Version 1.8.0** (helper 1.3) — dynamic zone / battle / boss music for
 Final Fantasy XI on [Windower 4](https://www.windower.net/).
 
 Melodiel replaces the game's music with your own tracks: a day and night
@@ -43,12 +43,10 @@ as a Windower addon.
 - **Now-playing announcements** — the song name prints to chat when a track
   starts (zone-in, day/night change, battle/boss). Toggle with
   `//mel announce off`.
-- **Discord Rich Presence** (optional, off by default) — your Discord
-  profile shows the current track and zone ("Now playing: … / King
-  Ranperre's Tomb", with elapsed time). Needs helper 1.3+ and a free
-  Discord application id: go to discord.com/developers, **New
-  Application** named `Melodiel`, copy its **Application ID**, then in
-  game `//mel discord id <that number>`. Toggle with `//mel discord off`.
+- **Discord Rich Presence** (optional, off by default, new in 1.8.0) —
+  your Discord profile shows the current track and zone ("Now playing:
+  … / King Ranperre's Tomb", or "Battle: …" in combat, with elapsed
+  time). Setup below.
 - **In-game browser** (`//mel ui`) — a draggable, clickable panel to browse
   zones/tracks/bosses, preview tracks, and flip settings, with switchable
   skins (`default`, `ffxi`, `xiv`, `ff1`).
@@ -70,6 +68,34 @@ as a Windower addon.
    using the naming below.
 4. In game: `//lua load melodiel` (or add `lua load melodiel` to your
    Windower auto-load / `init.txt`).
+
+### Discord Rich Presence setup (optional, 1.8.0+)
+
+Presence is off by default and needs helper 1.3+ plus your own free
+Discord application id (each user makes their own; no bot, no token):
+
+1. **Swap the helper first.** Close the running helper window, replace
+   `Windower/addons/melodiel/melodiel_helper.exe` with helper 1.3
+   (release asset, or build `helper/`), keeping that exact filename.
+   The helper never auto-updates, so this step is by hand. On helper
+   1.2 the presence command errors in chat; music is unaffected.
+2. Go to
+   [discord.com/developers/applications](https://discord.com/developers/applications)
+   → **New Application**, name it `Melodiel`, and copy the
+   **Application ID** from its General Information page. (The plain
+   discord.com/developers landing page has no New Application button —
+   use the `/applications` address, or Developers → Developer Portal.)
+3. With the Discord desktop app running, in game:
+   `//lua reload melodiel`, then `//mel discord id <that number>`.
+   That saves the id and turns presence on. Check your Discord
+   profile for track + zone + elapsed time.
+4. `//mel discord off` disables it, `//mel discord on` re-enables,
+   `//mel discord status` shows the current state.
+
+Notes: only the focused (owner) client publishes presence when
+multiboxing, so it follows the character you're actually playing.
+Presence clears when you turn it off or unload the addon, and the
+helper reconnects on its own if Discord restarts.
 
 Optional: `libs/_MelodielHelper.dll` (also a release asset / built from
 `helper/`) detects cutscene scores that start client-side with no network
