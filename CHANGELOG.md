@@ -1,5 +1,23 @@
 # Melodiel changelog
 
+## v1.8.3 - 2026-12-23: Discord app id out of config settings entirely
+
+- 1.8.2's fix did not take: the rounded numeric id sat in the
+  `global` section of `settings.xml`, `config.load` merges it into the
+  string default and warns before any migration code runs, and
+  `config.save` only writes character-section diffs, so the bad global
+  entry was never rewritten and the warning repeated on every reload.
+- The id is no longer a config setting at all. The public Melodiel id
+  is a constant in the Lua; a custom override
+  (`//mel discord id <application_id>`) is stored as plain digits in
+  `data/discord_app_id.txt`, and `//mel discord id public` clears it.
+  With no default to merge against, a stale `discord_app_id` entry in
+  an old `settings.xml` is inert and no longer warns. An exact custom
+  id left in settings by 1.8.0-1.8.2 is rescued into the override file
+  on load; an already-rounded numeric one cannot be recovered and
+  falls back to the public id. Status now reports the id as
+  `public (built in)` or `custom`. Helper 1.3 unchanged.
+
 ## v1.8.2 - 2026-12-23: Discord app id settings warning fixed
 
 - Fixes the load warnings "Could not safely merge values for

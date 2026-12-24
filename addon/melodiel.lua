@@ -39,7 +39,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.8.2'
+_addon.version = '1.8.3'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -74,14 +74,16 @@ local defaults = T{
     pause_on_unfocus = true,    -- pause the cover when the game window loses focus
     announce_track = true,      -- print the song name to chat when a track starts (v1.7.7)
     discord = false,            -- Discord Rich Presence now-playing; off by default (opt-in)
-    discord_app_id = 'id:1585473867718205492', -- public Melodiel app id, baked in (v1.8.1):
-                                -- users just run //mel discord on, no developer portal.
-                                -- Override with your own: //mel discord id <application_id>
-                                -- The 'id:' prefix is load-bearing (v1.8.2): Windower's
-                                -- config XML parses a bare digit string back as a Lua
-                                -- number, which loses precision at 19 digits
-                                -- (1.5854738677182e+18) and warns on every load about
-                                -- merging a number into this string default.
+    -- NOTE: no discord_app_id default here, on purpose (v1.8.3). The id
+    -- is a constant + optional override file below. Keeping it in config
+    -- defaults made Windower's config library warn on every load:
+    -- settings.xml held it as a rounded NUMBER (1.5854738677182e+18, the
+    -- XML parser turns bare digits into a number, losing precision at 19
+    -- digits), config.load merges that into the string default and warns
+    -- BEFORE any migration code here can run, and config.save only
+    -- writes character-section diffs, so the bad global entry was never
+    -- rewritten. No default = nothing to mismatch = no warning; a stale
+    -- entry in an old settings.xml is inert.
     autostart_helper = true,    -- start melodiel_helper.exe automatically when it is not responding
     disabled_zones = T{},        -- canonical zone ids where the user turned the addon off
     ui_pos = { x = 100, y = 100 }, -- browser panel position (draggable, persists)
@@ -94,37 +96,67 @@ end
 if settings.autostart_helper == nil then
     settings.autostart_helper = true
 end
--- Discord app id, stored as 'id:<digits>' (see the default above).
--- Returns just the digits, or '' when unset/corrupt. A saved NUMBER is
--- unrecoverable -- the XML round-trip already rounded it -- so it reads
--- as unset and the migration below replaces it with the public id.
+-- Discord application id: public Melodiel id baked in as a constant
+-- (v1.8.1), so users just run //mel discord on. A custom override
+-- (//mel discord id <application_id>) is stored as plain digits in
+-- data/discord_app_id.txt -- deliberately NOT in config settings, see
+-- the defaults note above. //mel discord id public clears the override.
 local DISCORD_PUBLIC_APP_ID = '1585473867718205492'
-local function discord_app_id()
-    local v = settings.discord_app_id
-    if type(v) ~= 'string' then
-        return ''
+local discord_override_id = nil
+local function discord_override_path()
+    return windower.addon_path .. 'data/discord_app_id.txt'
+end
+do
+    local f = io.open(discord_override_path(), 'r')
+    if f then
+        local text = f:read('*a') or ''
+        f:close()
+        local digits = text:match('(%d+)')
+        if digits and #digits >= 17 and digits ~= DISCORD_PUBLIC_APP_ID then
+            discord_override_id = digits
+        end
     end
-    return v:match('^id:(%d+)$') or v:match('^(%d+)$') or ''
+end
+local function discord_app_id()
+    return discord_override_id or DISCORD_PUBLIC_APP_ID
+end
+-- Persist (or clear, with nil) the custom override. Returns true when
+-- the file write/removal succeeded; the in-memory value is updated
+-- either way so the current session still honours the command.
+local function set_discord_override(digits)
+    discord_override_id = digits
+    if digits then
+        local f = io.open(discord_override_path(), 'w')
+        if not f then return false end
+        f:write(digits .. '\n')
+        f:close()
+        return true
+    end
+    os.remove(discord_override_path())
+    return true
 end
 
 local function save_settings()
-    -- Coerce before every save so the file never holds bare digits (or
-    -- a number) for this key again: keep a valid id, else public default.
-    local digits = discord_app_id()
-    settings.discord_app_id = 'id:' .. (digits ~= '' and digits or DISCORD_PUBLIC_APP_ID)
     pcall(config.save, settings)
 end
 
--- Migration (v1.8.1/v1.8.2): settings saved by v1.8.0 hold an empty id,
--- and v1.8.1's bare-digit id reloads as a rounded number (the load
--- warning). Rewrite anything that is not already 'id:<digits>' once, so
--- the next load merges string-into-string with no warning. A user's own
--- id survives if it is still an exact digit string; a rounded number
--- cannot be un-rounded, so it falls back to the public id (re-run
--- //mel discord id <application_id> to restore a custom one).
-if type(settings.discord_app_id) ~= 'string'
-    or not settings.discord_app_id:match('^id:%d+$') then
-    save_settings()
+-- Legacy migration (v1.8.0-1.8.2 stored the id in config settings):
+-- rescue an exact custom id ('id:<digits>' or bare digit string) into
+-- the override file, then drop the key so config.save never writes it
+-- again. A saved NUMBER is already rounded by the XML round-trip and
+-- unrecoverable, so it is ignored and the public id applies (re-run
+-- //mel discord id <application_id> to restore a custom app). A stale
+-- global entry may remain in settings.xml; with no default to merge
+-- against it no longer warns.
+do
+    local legacy = settings.discord_app_id
+    if type(legacy) == 'string' and not discord_override_id then
+        local digits = legacy:match('^id:(%d+)$') or legacy:match('^(%d+)$')
+        if digits and #digits >= 17 and digits ~= DISCORD_PUBLIC_APP_ID then
+            set_discord_override(digits)
+        end
+    end
+    settings.discord_app_id = nil
 end
 
 -- ================================ constants ===============================
@@ -3962,7 +3994,7 @@ local function print_status()
         chat(207, 'Not logged in.')
     end
     chat(207, 'Discord presence: ' .. (settings.discord and 'on' or 'off')
-        .. ', app id: ' .. (discord_app_id() ~= '' and 'set' or 'not set'))
+        .. ', app id: ' .. (discord_override_id and 'custom' or 'public (built in)'))
     chat(207, 'Zone track: ' .. ui_display_name(playing.zone.file))
     chat(207, 'Battle track: ' .. ui_display_name(playing.battle.file))
     chat(207, 'Engine BGM (saved at zone-in): day ' .. tostring(saved_bgm.day)
@@ -4111,31 +4143,32 @@ windower.register_event('addon command', function(cmd, ...)
         local sub = args[1] and args[1]:lower() or 'status'
         if sub == 'id' then
             local id = tostring(args[2] or '')
-            if id:match('^%d+$') and #id >= 17 then
-                settings.discord_app_id = 'id:' .. id
+            if id:lower() == 'public' or id:lower() == 'default' or id:lower() == 'reset' then
+                set_discord_override(nil)
+                mb.discord_last = nil
+                mb.discord_update(true)
+                chat(207, 'Discord application id reset to the built-in public Melodiel id.')
+            elseif id:match('^%d+$') and #id >= 17 then
+                local saved = set_discord_override(id ~= DISCORD_PUBLIC_APP_ID and id or nil)
                 settings.discord = true
                 save_settings()
                 mb.discord_last = nil
                 mb.discord_update(true)
-                chat(207, 'Discord application id saved, Rich Presence on. Needs helper 1.3+ and Discord running on this PC - check your Discord profile.')
+                chat(207, 'Discord application id saved, Rich Presence on. Needs helper 1.3+ and Discord running on this PC - check your Discord profile.'
+                    .. (saved and '' or ' (Warning: could not write data/discord_app_id.txt, so this override lasts for this session only.)'))
             else
-                chat(167, 'Usage: //mel discord id <application_id> - optional override with your own Discord application id (the public Melodiel id is built in; //mel discord on is enough). Your own app: discord.com/developers (New Application "Melodiel" -> Application ID).')
+                chat(167, 'Usage: //mel discord id <application_id> - optional override with your own Discord application id (the public Melodiel id is built in; //mel discord on is enough). //mel discord id public clears an override. Your own app: discord.com/developers (New Application "Melodiel" -> Application ID).')
             end
         elseif sub == 'on' or sub == 'off' or sub == 'toggle' then
             local on = sub == 'on' or (sub == 'toggle' and not settings.discord)
-            if on and discord_app_id() == '' then
-                settings.discord_app_id = 'id:' .. DISCORD_PUBLIC_APP_ID
-            end
-            do
-                settings.discord = on
-                save_settings()
-                mb.discord_update(true)
-                chat(207, 'Discord Rich Presence ' .. (on and 'on.' or 'off.'))
-            end
+            settings.discord = on
+            save_settings()
+            mb.discord_update(true)
+            chat(207, 'Discord Rich Presence ' .. (on and 'on.' or 'off.'))
         elseif sub == 'status' then
             chat(207, 'Discord Rich Presence ' .. (settings.discord and 'on' or 'off')
-                .. ', app id ' .. (discord_app_id() ~= '' and 'set' or 'not set')
-                .. '. //mel discord on|off to toggle, //mel discord id <application_id> to override with your own app.')
+                .. ', app id ' .. (discord_override_id and 'custom' or 'public (built in)')
+                .. '. //mel discord on|off to toggle, //mel discord id <application_id> to override with your own app, //mel discord id public to clear it.')
         else
             chat(167, 'Usage: //mel discord [on|off|toggle|status|id <application_id>]')
         end

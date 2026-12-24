@@ -1,4 +1,4 @@
-version 1.8.2
+version 1.8.3
 addon/melodiel.lua melodiel.lua
 addon/updater.lua updater.lua
 addon/skins/default.lua skins/default.lua

@@ -4,7 +4,7 @@
 
 ![Melodiel in game](screenshot.png)
 
-**Version 1.8.2** (helper 1.3) — dynamic zone / battle / boss music for
+**Version 1.8.3** (helper 1.3) — dynamic zone / battle / boss music for
 Final Fantasy XI on [Windower 4](https://www.windower.net/).
 
 Melodiel replaces the game's music with your own tracks: a day and night
@@ -93,7 +93,11 @@ helper reconnects on its own if Discord restarts. Prefer your own
 Discord application (your own app name/icon on the profile)? Create
 one at discord.com/developers/applications and override with
 `//mel discord id <application_id>` — optional, most users never
-need it.
+need it. The override is stored in `data/discord_app_id.txt` (not in
+`settings.xml` — Windower's config XML mangles 19-digit ids, which
+caused load warnings in 1.8.1/1.8.2; fixed in 1.8.3).
+`//mel discord id public` clears an override and goes back to the
+built-in id.
 
 Optional: `libs/_MelodielHelper.dll` (also a release asset / built from
 `helper/`) detects cutscene scores that start client-side with no network
