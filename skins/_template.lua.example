@@ -1,0 +1,129 @@
+-- _template.lua.example — copy this file to <yourname>.lua to make a
+-- skin (e.g. bruno.lua), edit the values, then run //mel skin
+-- <yourname> to preview it instantly — the file is re-read from disk
+-- every time you switch, so no //lua reload melodiel is needed to see
+-- an edit. Files starting with '_' are ignored by the loader, so this
+-- template itself never loads. Any field you leave out falls back to
+-- the 'default' skin's value. This file is a valid skin as-is: copy it
+-- to template.lua and //mel skin template to see it.
+--
+-- Field names match the stats addon wherever they apply, so a skin's
+-- look is portable between the two addons. Fields marked (unused) are
+-- accepted and merged but have no effect on Melodiel's browser, which
+-- is one `texts` panel (not per-line primitives like stats): the panel
+-- has a single font and size, no grid, and no sections. They are listed
+-- here so a skin copied from stats still loads without errors.
+return {
+    -- Display name shown in //mel skins and the load message.
+    -- Defaults to the file name if omitted.
+    name = 'template',
+
+    -- Font name (any font Windower knows, e.g. 'Consolas', 'Arial',
+    -- 'Times New Roman', 'Courier New'). Default: 'Consolas'.
+    font = 'Consolas',
+
+    -- The panel has ONE font size: val_size is the panel's font size.
+    -- hdr_size is accepted but unused. Defaults: 12 / 12.
+    hdr_size = 12,
+    val_size = 12,
+
+    -- Padding (pixels) between the background edge and the text.
+    -- Default: 6.
+    pad = 6,
+
+    -- (unused) Grid columns / cell width — the browser has no grid.
+    cols = 4,
+    cell_w = 12,
+
+    -- (unused) Layout: 'grid' or 'sections' — the browser is one layout.
+    layout = 'grid',
+
+    -- Background color (0-255 per channel) and opacity (0 = invisible,
+    -- 255 = solid). Dark panels read best over the game world.
+    -- Default: black at alpha 200.
+    bg = { r = 0, g = 0, b = 0, alpha = 200 },
+
+    -- Window border: a real frame around the panel. border_size is the
+    -- thickness in pixels (0 = no border, the default). border_color is
+    -- the frame color, {r, g, b} or {r = .., g = .., b = ..}.
+    -- Default: no border. Try border_size = 2 with a pale color.
+    border_color = nil,
+    border_size = 0,
+
+    -- Background picture: path relative to the addon folder, e.g.
+    -- 'skins/backgrounds/ffxi.png'. Stretched to fill the panel. A
+    -- missing file falls back to the solid bg color with a warning.
+    -- Omit it for the solid color. Default: none.
+    background_image = nil,
+
+    -- How opaque the background picture is: 0-255, or a 0-1 fraction.
+    -- Omit it to use the bg alpha. Default: bg.alpha.
+    image_alpha = nil,
+
+    -- (unused) The title line is generated ('Melodiel <version> — <zone>
+    -- ...'), so title / title_font / title_size do nothing here.
+    -- title_color DOES apply: it sets the title line color.
+    -- Omit it for the header color. Default: nil.
+    title = nil,
+    title_color = nil,
+    title_font = nil,
+    title_size = nil,
+
+    -- Show the title line at all. Default: true.
+    show_title = true,
+
+    -- (unused) Section-header color / font / size / style — the browser
+    -- has no sections.
+    section_header_color = nil,
+    section_header_font = nil,
+    section_header_size = nil,
+    section_header_style = 'dashes',
+    show_section_headers = true,
+
+    -- (unused) Base label / value colors and value font — the panel has
+    -- one font and the palette drives the colors.
+    label_color = nil,
+    value_color = nil,
+    value_font = nil,
+
+    -- (unused) Line spacing / section spacing — one texts object.
+    line_spacing = 0,
+    section_spacing = 0,
+
+    -- (unused) Sections to hide / reorder — the browser has no sections.
+    hidden_sections = nil,
+    section_order = nil,
+
+    -- (unused) Text outline — the texts object exposes no stroke setting.
+    stroke_color = nil,
+    stroke_width = 0,
+
+    -- Rounded corners: 0 = square corners (the default). Any positive
+    -- value = rounded corners using the shipped ~10px corner treatment
+    -- (rounded background picture / rounded fill + rounded border
+    -- arcs). The exact radius is fixed by the shipped assets.
+    -- Default: 0.
+    corner_radius = 0,
+
+    -- Text alignment: 'left' (the default, the v1.6.0 look), 'center',
+    -- or 'right'. Centers/right-aligns the title, the tab row, and the
+    -- list/detail lines. Anything else falls back to 'left'.
+    -- Default: 'left'.
+    text_align = 'left',
+
+    -- Palette: {r, g, b} per color, 0-255. Where each is used in the
+    -- browser:
+    palette = {
+        white  = {255, 255, 255}, -- default text color
+        dim    = {160, 160, 160}, -- muted hints (the gray help lines)
+        blue   = {120, 180, 255}, -- (unused in the browser)
+        amber  = {255, 210, 120}, -- (unused in the browser)
+        red    = {255, 100, 100}, -- (unused in the browser)
+        green  = {120, 255, 120}, -- selection highlight (the '>' row)
+        cyan   = {100, 200, 255}, -- (unused in the browser)
+        purple = {205, 160, 255}, -- (unused in the browser)
+        orange = {255, 180, 120}, -- (unused in the browser)
+        rose   = {255, 160, 190}, -- (unused in the browser)
+        header = {255, 220, 0},   -- title line color
+    },
+}
