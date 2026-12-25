@@ -55,3 +55,5 @@ day_257.mp3 | Streets of Rabanastre (Final Fantasy XII)
 night_257.mp3 | Streets of Rabanastre (Final Fantasy XII)
 battle_48_solo.mp3 | Battle with the Four Fiends (Final Fantasy IV) [Orchestral - Distant Worlds IV]
 battle_48_party.mp3 | Battle with the Four Fiends (Final Fantasy IV) [Orchestral - Distant Worlds IV]
+day_130.mp3 | Leftherian Archipelago (Day) - Xenoblade Chronicles 2
+night_130.mp3 | Leftherian Archipelago (Day) - Xenoblade Chronicles 2

@@ -1,4 +1,4 @@
-# Melodiel for Windower 4 — v1.7.0
+# Melodiel for Windower 4 — v1.9.0 (helper 1.4)
 
 Formerly named ZoneMusic; renamed to Melodiel (melody + Vana'diel) for public release.
 
@@ -23,7 +23,13 @@ rewritten as a focused Windower addon.
   (e.g. field music in a zone that has a battle cover but no day/night
   cover), and it resumes when the cover ends.
 - Pauses the cover when the game window loses focus (alt-tab) and resumes
-  it when you tab back in.
+  it when you tab back in. Helper 1.4 also takes a 1s owner/focus lease
+  heartbeat: client crash/hang/stall pauses music and clears Discord
+  presence helper-side within 5s.
+- Generic fallbacks: `battle_default_solo`/`battle_default_party` cover
+  zones with no battle track; `day_default`/`night_default` cover every
+  zone only after `//mel defaultzone on` (off by default).
+- Mog House day/night theme (`moghouse_day` / `moghouse_night`).
 - Crossfades between zone and battle music, and replays the zone track
   when it finishes.
 - City districts share one track (San d'Oria / Bastok / Windurst / Jeuno /
@@ -54,10 +60,13 @@ Drop files in `sounds/` (the folder is created on first load if missing):
 | `night_<zone>.mp3` / `.wav` | Zone idle theme, nighttime (Vana hour 18–5) |
 | `battle_<zone>_solo.mp3` / `.wav` | Battle theme when solo |
 | `battle_<zone>_party.mp3` / `.wav` | Battle theme when in a party |
+| `battle_default_solo.mp3` / `battle_default_party.mp3` | Generic battle fallback |
+| `day_default.mp3` / `night_default.mp3` | Generic zone fallback (`//mel defaultzone on`) |
+| `moghouse_day.mp3` / `moghouse_night.mp3` | Mog House theme |
 | `<boss>_battle.mp3` / `.wav` | Boss theme, matched by target name (lowercase, spaces → `_`) |
 | `music<NNN>.mp3` / `.wav` | Scene/cutscene tracks — recorded, not played in Phase 1 |
 
-`<zone>` is the zone ID (e.g. `day_100.mp3` = West Ronfaure day theme).
+`<zone>` is the zone ID (e.g. `day_100.mp3` = West Ronfaure day theme; `day_130`/`night_130` = Ru'Aun Gardens).
 If only one of day/night exists for a zone, it plays for both. If only
 one battle variant exists, it plays for both solo and party.
 
@@ -131,6 +140,7 @@ whether MelodielHelper is loaded and active.
 | `//mel volume <0-1000>` | Set volume (default 500) |
 | `//mel delay <seconds>` | Battle start delay (default 3s) — how long after engaging before battle music starts |
 | `//mel zone [on\|off\|toggle]` | Turn music on/off for the current zone |
+| `//mel defaultzone [on\|off\|toggle]` | Generic day/night default covers every zone (default off) |
 | `//mel status` | Show zone, current tracks, helper state |
 | `//mel ui` | Toggle the in-game browser panel (draggable; see below) |
 | `//mel ui toggle claim` | Turn boss-on-party-claim on/off (on by default) |
@@ -158,7 +168,7 @@ by `//mel ui` commands:
 | `//mel ui search <text>` | Filter zones by name or id (empty clears) |
 | `//mel ui play` | Preview the selected track (plays it; normal music is suspended) |
 | `//mel ui stop` | Stop the preview, resume normal music |
-| `//mel ui toggle <name>` | Flip a setting: `zone` \| `battle` \| `replay` \| `fade` \| `event` \| `unfocus` |
+| `//mel ui toggle <name>` | Flip a setting: `zone` \| `battle` \| `replay` \| `fade` \| `event` \| `unfocus` \| `claim` \| `defaultzone` |
 | `//mel ui help` | Browser commands |
 
 - **Now** — current zone, what's playing, status (engaged/cutscene/focus/handoff), volume, helper and MelodielHelper state, loop info.
@@ -232,7 +242,7 @@ font size, padding and alignment.
 
 ## Limits (by design)
 
-- No voice ducking, fishing, chocobo, Mog House, or low-HP music.
+- No voice ducking, fishing, chocobo, or low-HP music.
 - No Shadow Lord phase-2 auto-switching or Tenzen special-casing — the
   `shadow_battle` file plays for the Shadow Lord fight.
 - Battle tracks are not replayed if they end mid-fight (zone tracks are).

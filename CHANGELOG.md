@@ -1,5 +1,32 @@
 # Melodiel changelog
 
+## v1.9.0 - 2026-12-25: helper 1.4 lease + generic fallbacks
+
+- **Helper 1.4 (manual exe swap, never auto-updates):** owner/focus
+  lease heartbeat every second. If the client crashes, hangs, or
+  stalls (prerender stops), the helper pauses both aliases and clears
+  Discord presence within 5s on its own. Unfocused lease pauses too;
+  a focused lease resumes only lease-paused aliases. Explicit PAUSE
+  is latched separately until RESUME. Old helpers warn once in chat
+  and keep working without the lease (addon only sends LEASE after
+  PONG proves helper >= 1.4; the PONG version parse is also fixed).
+- Helper hardening: strict path validation (absolute .mp3/.wav, no
+  quote/control chars, must exist), strict numeric parsing, alias
+  parse no longer reads uninitialized memory, Discord pipe I/O is
+  async (overlapped) so a hung Discord cannot stall audio, and
+  Discord READY/ERROR replies are parsed/logged instead of discarded.
+- **Generic battle fallback:** `battle_default_solo` /
+  `battle_default_party` cover every zone with no specific battle
+  track (specific tracks and boss themes still win; engine battle
+  slots are silenced accordingly).
+- **Generic zone fallback (opt-in):** `day_default` / `night_default`
+  cover every zone only after `//mel defaultzone on` (default off, so
+  uncovered zones keep engine music). Browser shows d/n/b for generic
+  coverage; Settings tab + `//mel ui toggle defaultzone` included.
+- Ru'Aun Gardens (130) titles synced into the shipped titles.txt
+  template (Leftherian Archipelago). README/addon README refreshed
+  (addon README was stale at v1.7.0 and claimed no Mog House music).
+
 ## v1.8.5 - 2026-12-25: audit fixes (Lua only, helper 1.3 unchanged)
 
 - Auto-updater: the daily-check throttle never loaded its timestamp

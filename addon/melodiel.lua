@@ -16,7 +16,9 @@
 --
 -- Phase 1 scope (what this file does):
 --   * Filename-driven catalog: day_<zone>.mp3/.wav, night_<zone>.mp3/.wav,
---     battle_<zone>_solo / battle_<zone>_party, <boss>_battle (boss themes),
+--     battle_<zone>_solo / battle_<zone>_party, battle_default_solo/party
+--     (generic battle fallback), day_default/night_default (optional
+--     generic zone fallback, //mel defaultzone on), <boss>_battle,
 --     moghouse_day / moghouse_night (Mog House theme, via get_info().mog_house),
 --     music<NNN> (recorded, not played in Phase 1).
 --   * City canonicalization (same groups as the original, Jeuno -> 246).
@@ -39,7 +41,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.8.5'
+_addon.version = '1.9.0'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -74,6 +76,7 @@ local defaults = T{
     pause_on_unfocus = true,    -- pause the cover when the game window loses focus
     announce_track = true,      -- print the song name to chat when a track starts (v1.7.7)
     discord = false,            -- Discord Rich Presence now-playing; off by default (opt-in)
+    use_default_zone = false,   -- day_default/night_default cover every zone (opt-in, v1.9.0)
     -- NOTE: no discord_app_id default here, on purpose (v1.8.3). The id
     -- is a constant + optional override file below. Keeping it in config
     -- defaults made Windower's config library warn on every load:
@@ -269,6 +272,10 @@ local catalog = {
     night = {},
     battle_solo = {},
     battle_party = {},
+    battle_default_solo = nil,
+    battle_default_party = nil,
+    day_default = nil,
+    night_default = nil,
     bosses = {},
     scene = {},
     moghouse_day = nil,   -- single files, no zone id
@@ -327,7 +334,7 @@ local function scan_sounds()
         moghouse_day = nil,
         moghouse_night = nil,
     }
-    local counts = { day = 0, night = 0, battle = 0, boss = 0, scene = 0, moghouse = 0, ignored = 0 }
+    local counts = { day = 0, night = 0, battle = 0, boss = 0, scene = 0, moghouse = 0, generic = 0, ignored = 0 }
     for _, name in ipairs(list_sound_files()) do
         local lower = name:lower()
         -- NOTE: Lua patterns have no alternation, so capture the extension
@@ -336,7 +343,11 @@ local function scan_sounds()
         if base and (ext == 'mp3' or ext == 'wav') then
             local path = sounds_path .. name
             local zid = base:match('^day_(%d+)$')
-            if zid then
+            if base == 'battle_default_solo' or base == 'battle_default_party'
+                or base == 'day_default' or base == 'night_default' then
+                catalog[base] = path
+                counts.generic = counts.generic + 1
+            elseif zid then
                 catalog.day[tonumber(zid)] = path
                 counts.day = counts.day + 1
             else
@@ -477,8 +488,10 @@ local function zone_track_for(canon)
     end
     if is_night() then
         return catalog.night[canon] or catalog.day[canon]
+            or (settings.use_default_zone and (catalog.night_default or catalog.day_default) or nil)
     else
         return catalog.day[canon] or catalog.night[canon]
+            or (settings.use_default_zone and (catalog.day_default or catalog.night_default) or nil)
     end
 end
 
@@ -527,8 +540,10 @@ local function battle_track_for(canon)
     end
     if in_party() then
         return catalog.battle_party[canon] or catalog.battle_solo[canon]
+            or catalog.battle_default_party or catalog.battle_default_solo
     else
         return catalog.battle_solo[canon] or catalog.battle_party[canon]
+            or catalog.battle_default_solo or catalog.battle_default_party
     end
 end
 
@@ -637,11 +652,17 @@ local function get_party_claimed_boss_file()
 end
 
 local function has_zone_cover(canon)
+    if not settings.enable_zone then return false end
     return catalog.day[canon] ~= nil or catalog.night[canon] ~= nil
+        or (settings.use_default_zone
+            and (catalog.day_default ~= nil or catalog.night_default ~= nil))
 end
 
 local function has_battle_cover(canon)
+    if not settings.enable_battle then return false end
     return catalog.battle_solo[canon] ~= nil or catalog.battle_party[canon] ~= nil
+        or catalog.battle_default_solo ~= nil
+        or catalog.battle_default_party ~= nil
 end
 
 -- ============================ playback state ==============================
@@ -736,6 +757,7 @@ local mb = {
     last_reply = 0,        -- os.clock() of last helper reply (v1.8.5 liveness)
     helper_version = nil,  -- version string from PONG (v1.8.5)
     err_last = {},         -- rate-limited tick error reports (v1.8.5)
+    last_lease = 0,        -- os.clock() of last helper lease heartbeat (v1.9.0)
     discord_started = nil, -- os.time() the current presence track started
     stale = 6,  -- seconds without heartbeat = owner gone
     lock_path = ((os.getenv('TEMP') or windower.addon_path)
@@ -895,6 +917,23 @@ local function udp_send(msg)
     pcall(function() udp:send(msg) end)
 end
 
+-- v1.9.0 helper owner/focus lease: heartbeat every second while owner.
+-- Helper 1.4 pauses both aliases and clears Discord if this stops for
+-- 5s (client crash/hang/minimize stalling prerender) or reports
+-- unfocused. Only sent once PONG proves helper >= 1.4, so an old
+-- helper never sees an unknown command. game_focused() honours
+-- pause_on_unfocus=off (user explicitly wants unfocused playback).
+function mb.send_lease(now, force)
+    if not mb.is_owner or not helper_ok then return end
+    local v = mb.helper_version
+    if not v then return end
+    local maj, min = v:match('^(%d+)%.(%d+)')
+    if not maj or (tonumber(maj) * 100 + tonumber(min)) < 104 then return end
+    if not force and (now - mb.last_lease) < 1 then return end
+    mb.last_lease = now
+    udp_send('LEASE ' .. mb.id .. ' ' .. (game_focused() and '1' or '0') .. ' 5000')
+end
+
 -- v1.8.0: Discord Rich Presence. The helper (1.3+) owns the Discord IPC
 -- named pipe; Lua just sends one tab-separated line over the existing UDP
 -- channel whenever the audible track / zone changes (deduped here, and
@@ -1004,12 +1043,15 @@ local function drain_replies()
         data = data:gsub('[\r\n]+$', '')
         mb.last_reply = os.clock()  -- v1.8.5 liveness stamp, any reply
         if data:sub(1, 4) == 'PONG' then
-            mb.helper_version = data:match('^PONG%s+(%S+)')
-            if mb.helper_version and mb.helper_version < '1.3'
-                and not mb.helper_old_warned then
-                mb.helper_old_warned = true
-                chat(167, 'melodiel_helper.exe is v' .. mb.helper_version
-                    .. ' - Discord presence needs helper 1.3+. Replace the exe in addons/melodiel/.')
+            mb.helper_version = data:match('^PONG%s+melodiel%s+(%S+)')
+                or data:match('^PONG%s+(%d+%.%d+)')
+            if mb.helper_version and not mb.helper_old_warned then
+                local maj, min = mb.helper_version:match('^(%d+)%.(%d+)')
+                if maj and (tonumber(maj) * 100 + tonumber(min)) < 104 then
+                    mb.helper_old_warned = true
+                    chat(167, 'melodiel_helper.exe is v' .. mb.helper_version
+                        .. ' - helper 1.4 adds the crash/focus lease. Close the helper window and replace the exe in addons/melodiel/ (manual swap, never auto-updates). Music still works on the old helper.')
+                end
             end
             if not helper_ok then
                 helper_ok = true
@@ -1024,6 +1066,7 @@ local function drain_replies()
                 playing.zone.file = nil
                 playing.battle.file = nil
                 zone_started_at = nil
+                mb.last_lease = 0  -- lease heartbeat on next tick
             end
         elseif data:sub(1, 3) == 'ERR' then
             chat(167, 'helper: ' .. data)
@@ -1674,6 +1717,7 @@ function mb.become_owner(took_over)
         focus_paused = false
     end
     helper_ok = false
+    mb.last_lease = 0
     ping_sent_at = nil
     last_ping = os.clock() - 10  -- force immediate PING next tick
     last_selection = 0
@@ -2293,15 +2337,12 @@ windower.register_event('incoming chunk', function(id, data, modified, injected,
                     if zid then
                         local canon = get_canonical_zone(zid)
                         if slot <= 1 then
-                            local has_zone_cover = catalog.day[canon] ~= nil
-                                or catalog.night[canon] ~= nil
-                                or (mog_house and (catalog.moghouse_day ~= nil
-                                    or catalog.moghouse_night ~= nil))
-                            block = has_zone_cover
+                            block = has_zone_cover(canon)
+                                or (mog_house and settings.enable_zone
+                                    and (catalog.moghouse_day ~= nil
+                                        or catalog.moghouse_night ~= nil))
                         else
-                            local has_battle_cover = catalog.battle_solo[canon] ~= nil
-                                or catalog.battle_party[canon] ~= nil
-                            block = has_battle_cover
+                            block = has_battle_cover(canon)
                         end
                     end
                     if block then
@@ -2323,6 +2364,7 @@ windower.register_event('prerender', function()
 
     mb.guarded('ownership', mb.check, now)
     drain_replies()
+    mb.send_lease(now)
 
     -- v1.8.5 helper liveness: STATUS replies stamp mb.last_reply every
     -- second. Silence for 12s while supposedly connected = helper died
@@ -3254,9 +3296,12 @@ end
 -- Coverage letters for a zone: D day, N night, B battle.
 local function ui_zone_cover(zid)
     local c = ''
-    if catalog.day[zid] then c = c .. 'D' end
-    if catalog.night[zid] then c = c .. 'N' end
-    if catalog.battle_solo[zid] or catalog.battle_party[zid] then c = c .. 'B' end
+    if catalog.day[zid] then c = c .. 'D'
+    elseif settings.use_default_zone and catalog.day_default then c = c .. 'd' end
+    if catalog.night[zid] then c = c .. 'N'
+    elseif settings.use_default_zone and catalog.night_default then c = c .. 'n' end
+    if catalog.battle_solo[zid] or catalog.battle_party[zid] then c = c .. 'B'
+    elseif catalog.battle_default_solo or catalog.battle_default_party then c = c .. 'b' end
     return c
 end
 
@@ -3327,6 +3372,10 @@ local function ui_track_entries()
     for zid, path in pairs(catalog.night) do push('night', 'night_' .. zid, path, zid) end
     for zid, path in pairs(catalog.battle_solo) do push('battle', 'battle_' .. zid .. '_solo', path, zid) end
     for zid, path in pairs(catalog.battle_party) do push('battle', 'battle_' .. zid .. '_party', path, zid) end
+    if catalog.day_default then push('day', 'day_default', catalog.day_default, nil) end
+    if catalog.night_default then push('night', 'night_default', catalog.night_default, nil) end
+    if catalog.battle_default_solo then push('battle', 'battle_default_solo', catalog.battle_default_solo, nil) end
+    if catalog.battle_default_party then push('battle', 'battle_default_party', catalog.battle_default_party, nil) end
     for base_name, path in pairs(catalog.bosses) do push('boss', base_name, path, nil) end
     table.sort(list, function(a, b)
         if a.kind ~= b.kind then return a.kind < b.kind end
@@ -3608,7 +3657,7 @@ ui_render = function()
         if n == 0 then
             table.insert(lines, MEL.c_mut .. 'No zones match. Try //mel ui search <text> or clear it.' .. C_RST)
         end
-        table.insert(lines, MEL.c_mut .. '* = current zone · D day, N night, B battle' .. C_RST)
+        table.insert(lines, MEL.c_mut .. '* = current zone · D/N/B specific, d/n/b generic default' .. C_RST)
     elseif ui.tab == 'tracks' then
         local list = ui_track_entries()
         local n = #list
@@ -3669,11 +3718,13 @@ ui_render = function()
         table.insert(ui.row_hits, { index = 6, line = #lines, kind = 'settings', setting = 'event', x0 = ir_split, x1 = UI_WIDTH })
         table.insert(lines, 'Pause on unfocus: ' .. (settings.pause_on_unfocus and 'on' or 'off'))
         table.insert(ui.row_hits, { index = 7, line = #lines, kind = 'settings', setting = 'unfocus' })
+        table.insert(lines, 'Generic day/night default: ' .. (settings.use_default_zone and 'on' or 'off') .. '  (day_default/night_default)')
+        table.insert(ui.row_hits, { index = 8, line = #lines, kind = 'settings', setting = 'defaultzone' })
         local ndis = 0
         for _ in pairs(settings.disabled_zones) do ndis = ndis + 1 end
         table.insert(lines, 'Disabled zones: ' .. (ndis == 0 and 'none' or ndis))
         table.insert(lines, '')
-        table.insert(lines, MEL.c_mut .. '//mel ui toggle <zone|battle|replay|fade|event|unfocus|claim>' .. C_RST)
+        table.insert(lines, MEL.c_mut .. '//mel ui toggle <zone|battle|replay|fade|event|unfocus|claim|defaultzone>' .. C_RST)
     end
 
     table.insert(lines, string.rep('-', UI_WIDTH))
@@ -3871,9 +3922,10 @@ local function ui_toggle_setting(name)
     elseif name == 'event' then key = 'pause_on_event'
     elseif name == 'unfocus' then key = 'pause_on_unfocus'
     elseif name == 'claim' then key = 'boss_on_party_claim'
+    elseif name == 'defaultzone' then key = 'use_default_zone'
     end
     if not key then
-        chat(167, 'Unknown setting "' .. name .. '". Try: zone, battle, replay, fade, event, unfocus, claim.')
+        chat(167, 'Unknown setting "' .. name .. '". Try: zone, battle, replay, fade, event, unfocus, claim, defaultzone.')
         return
     end
     settings[key] = not settings[key]
@@ -3892,7 +3944,7 @@ local function ui_print_help()
     chat(207, '  //mel ui search <text> - filter zones by name or id (empty clears)')
     chat(207, '  //mel ui play - preview the selected track')
     chat(207, '  //mel ui stop - stop the preview, resume normal music')
-    chat(207, '  //mel ui toggle <zone|battle|replay|fade|event|unfocus|claim>')
+    chat(207, '  //mel ui toggle <zone|battle|replay|fade|event|unfocus|claim|defaultzone>')
     chat(207, '  Click: a tab to switch · a row to select it · a track/boss row to preview it')
     chat(207, '  Click: a zone row to open that zone\'s tracks · a setting row to toggle it')
     chat(207, '  Click: play/stop in the help line to preview/stop · drag the panel to move it')
@@ -4078,7 +4130,7 @@ local function print_status()
     local zone = info and info.zone or nil
     local canon = zone and get_canonical_zone(zone) or nil
     chat(207, 'Melodiel ' .. _addon.version .. ' - ' .. (settings.enabled and 'on' or 'OFF')
-        .. ', helper: ' .. (helper_ok and 'connected' or 'NOT RUNNING')
+        .. ', helper: ' .. (helper_ok and ('connected' .. (mb.helper_version and (' v' .. mb.helper_version) or '')) or 'NOT RUNNING')
         .. ' (auto-start ' .. (settings.autostart_helper and 'on' or 'off') .. ')'
         .. ', MelodielHelper: ' .. (melodiel_helper_loaded and (engine_signal.present and 'active' or 'loaded') or 'not loaded')
         .. ', music owner: ' .. (mb.is_owner and 'this client'
@@ -4090,6 +4142,9 @@ local function print_status()
     else
         chat(207, 'Not logged in.')
     end
+    chat(207, 'Generic fallback: battle_default ' .. ((catalog.battle_default_solo or catalog.battle_default_party) and 'present' or 'none')
+        .. ', day/night default ' .. ((catalog.day_default or catalog.night_default) and 'present' or 'none')
+        .. ' (' .. (settings.use_default_zone and 'on' or 'off - //mel defaultzone on') .. ')')
     chat(207, 'Discord presence: ' .. (settings.discord and 'on' or 'off')
         .. ', app id: ' .. (discord_override_id and 'custom' or 'public (built in)'))
     chat(207, 'Zone track: ' .. ui_display_name(playing.zone.file))
@@ -4111,6 +4166,7 @@ local function print_help()
     chat(207, '  volume <0-1000> - set volume (current ' .. settings.volume .. ')')
     chat(207, '  delay <seconds> - battle start delay (current ' .. settings.battle_delay .. 's)')
     chat(207, '  zone [on|off|toggle] - toggle music for the current zone')
+    chat(207, '  defaultzone [on|off|toggle] - day_default/night_default cover every zone (current ' .. (settings.use_default_zone and 'on' or 'off') .. ')')
     chat(207, '  status - show zone, tracks, helper state')
     chat(207, '  announce [on|off|toggle] - print song name to chat on track start (current ' .. (settings.announce_track ~= false and 'on' or 'off') .. ')')
     chat(207, '  discord [on|off|toggle|status|id <application_id>] - Discord Rich Presence now-playing (current ' .. (settings.discord and 'on' or 'off') .. ')')
@@ -4227,6 +4283,17 @@ windower.register_event('addon command', function(cmd, ...)
         else
             chat(167, 'Usage: //mel zone [on|off|toggle]')
         end
+    elseif cmd == 'defaultzone' then
+        local sub = args[1] and args[1]:lower() or 'toggle'
+        if sub == 'on' or sub == 'off' or sub == 'toggle' then
+            settings.use_default_zone = sub == 'on'
+                or (sub == 'toggle' and not settings.use_default_zone)
+            save_settings()
+            last_selection = 0
+            chat(207, 'Generic day/night default ' .. (settings.use_default_zone and 'on - day_default/night_default cover zones with no specific track.' or 'off - uncovered zones keep engine music.'))
+        else
+            chat(167, 'Usage: //mel defaultzone [on|off|toggle]')
+        end
     elseif cmd == 'status' then
         print_status()
     elseif cmd == 'announce' then
@@ -4338,7 +4405,7 @@ windower.register_event('addon command', function(cmd, ...)
         last_selection = 0
         chat(207, 'Catalog rescanned: ' .. counts.day .. ' day, ' .. counts.night
             .. ' night, ' .. counts.battle .. ' battle, ' .. counts.boss
-            .. ' boss, ' .. counts.moghouse .. ' moghouse, ' .. counts.scene .. ' scene tracks'
+            .. ' boss, ' .. counts.moghouse .. ' moghouse, ' .. counts.generic .. ' generic, ' .. counts.scene .. ' scene tracks'
             .. (counts.ignored > 0 and (' (' .. counts.ignored .. ' ignored)') or '')
             .. ', ' .. nloops .. ' loop' .. (nloops == 1 and '' or 's') .. ' in loops.txt'
             .. ', ' .. ntitles .. ' title' .. (ntitles == 1 and '' or 's') .. ' in titles.txt.')
@@ -4346,7 +4413,7 @@ windower.register_event('addon command', function(cmd, ...)
         local sub = args[1] and args[1]:lower() or ''
         if sub == '' then
             local path = find_helper()
-            chat(207, 'Helper: ' .. (helper_ok and 'connected' or 'NOT RUNNING')
+            chat(207, 'Helper: ' .. (helper_ok and ('connected' .. (mb.helper_version and (' v' .. mb.helper_version) or '')) or 'NOT RUNNING')
                 .. ', auto-start: ' .. (settings.autostart_helper and 'on' or 'off')
                 .. ', exe: ' .. (path or 'not found - put melodiel_helper.exe in addons/melodiel/ or addons/melodiel/helper/'))
         elseif sub == 'start' then
@@ -4413,13 +4480,13 @@ do
 
     chat(207, 'Melodiel ' .. _addon.version .. ' loaded - ' .. counts.day .. ' day, '
         .. counts.night .. ' night, ' .. counts.battle .. ' battle, ' .. counts.boss
-        .. ' boss, ' .. counts.moghouse .. ' moghouse tracks in sounds/, ' .. nloops .. ' loop' .. (nloops == 1 and '' or 's')
+        .. ' boss, ' .. counts.moghouse .. ' moghouse, ' .. counts.generic .. ' generic tracks in sounds/, ' .. nloops .. ' loop' .. (nloops == 1 and '' or 's')
         .. ', ' .. ntitles .. ' title' .. (ntitles == 1 and '' or 's') .. '.'
         .. ' Helper auto-start ' .. (settings.autostart_helper and 'on' or 'off') .. ' - //mel helper for helper commands.'
         .. (melodiel_helper_loaded and ' MelodielHelper loaded.' or ' (MelodielHelper not loaded: cutscene-score detection off.)'))
-    if counts.day + counts.night + counts.battle + counts.boss + counts.moghouse == 0 then
+    if counts.day + counts.night + counts.battle + counts.boss + counts.moghouse + counts.generic == 0 then
         chat(167, 'sounds/ is empty. Add .mp3/.wav files named day_<zone>, night_<zone>, '
-            .. 'battle_<zone>_solo, battle_<zone>_party, <boss>_battle, or moghouse_day/moghouse_night, then //mel reload.')
+            .. 'battle_<zone>_solo, battle_<zone>_party, battle_default_solo/party, day_default/night_default, <boss>_battle, or moghouse_day/moghouse_night, then //mel reload.')
     end
 
     -- Browser skins: load skins/ and apply the saved one (default if

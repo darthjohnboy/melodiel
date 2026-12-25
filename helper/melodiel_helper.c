@@ -20,7 +20,7 @@
  * Protocol (UDP, 127.0.0.1 port 5060, one ASCII line per datagram):
  *
  *   PING
- *     -> PONG melodiel 1.3
+ *     -> PONG melodiel 1.4
  *
  *   PLAY <alias> <full_path> <volume>
  *     alias:  "zone" or "battle"
@@ -48,12 +48,21 @@
  *   VOLUME <alias> <volume>   set volume 0-1000 on a playing alias
  *     -> OK <alias>  |  ERR <message>
  *
- *   DISCORD\t<app_id>\t<details>\t<state>\t<start_epoch>   (v1.3)
+ *   DISCORD\t<app_id>\t<details>\t<state>\t<start_epoch>   (v1.3, async pipe I/O in 1.4)
  *     Discord Rich Presence: helper opens the Discord IPC named pipe
  *     (discord-ipc-0..9), handshakes with app_id, SET_ACTIVITY with
  *     details=track, state=zone, timestamps.start=start_epoch.
  *     Auto-reconnects if Discord restarts. Tab-separated (fields may
  *     contain spaces). DISCORD_CLEAR clears the activity.
+ *
+ *   LEASE <owner_id> <focused 0|1> <ttl_ms>   (v1.4)
+ *     Owner/focus heartbeat, sent every second by the owning addon
+ *     instance. If it reports unfocused, or stops for ttl_ms (client
+ *     crash/hang/minimize stalling the addon tick), the helper pauses
+ *     both aliases (latched, loops never restart) and clears Discord
+ *     presence. A later focused lease resumes only aliases paused by
+ *     the lease; an explicit PAUSE stays latched until RESUME.
+ *     -> OK lease | ERR lease owned
  *
  *   STATUS
  *     -> STATUS zone:<mode>:<file> battle:<mode>:<file>
@@ -101,14 +110,16 @@ typedef struct {
     long loop_start_ms;        /* loop region start (PLAYLOOP), else 0  */
     long loop_end_ms;          /* loop region end (0 = end of file)     */
     int looping;               /* 1 = poll_loops() should restart range */
-    int paused;                /* 1 = MCI-paused; never restart a loop  */
+    int paused;                /* 1 = MCI actually paused               */
+    int explicit_paused;       /* 1 = PAUSE latched until RESUME (1.4)  */
+    int lease_paused;          /* 1 = lease unfocused/expired (1.4)     */
     int open;                  /* 1 = MCI alias currently open (v1.2)   */
     DWORD last_loop_ms;        /* GetTickCount() of last (re)start       */
 } Alias;
 
 static Alias g_aliases[2] = {
-    { "zone",   "mel_zone",   "", 500, 0, 0, 0, 0, 0, 0 },
-    { "battle", "mel_battle", "", 500, 0, 0, 0, 0, 0, 0 },
+    { "zone",   "mel_zone",   "", 500, 0, 0, 0, 0, 0, 0, 0, 0 },
+    { "battle", "mel_battle", "", 500, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
 
 static Alias *find_alias(const char *name)
@@ -118,6 +129,20 @@ static Alias *find_alias(const char *name)
             return &g_aliases[i];
     }
     return NULL;
+}
+
+/* Owner/focus lease (v1.4). Before the first LEASE ever arrives the
+ * helper keeps pre-1.4 behaviour (old addon); after that, audible
+ * playback requires a live focused lease. */
+static int g_lease_seen = 0;
+static int g_lease_focused = 0;
+static int g_lease_expired = 0;
+static DWORD g_lease_expiry = 0;
+static char g_lease_owner[65] = "";
+
+static int lease_bad(void)
+{
+    return g_lease_seen && (!g_lease_focused || g_lease_expired);
 }
 
 /* Send an MCI command. Returns 0 on success, else the MCI error code. */
@@ -151,6 +176,24 @@ static int mci_mode(Alias *a, char *mode, size_t cap)
     return (rc == 0) ? 0 : -1;
 }
 
+/* Reconcile actual MCI pause with latched intent: explicit PAUSE and
+ * lease pause are independent latches; RESUME clears only explicit,
+ * a focused lease clears only lease. Either latch keeps it paused. */
+static void apply_pause_state(Alias *a);
+static void apply_pause_state(Alias *a)
+{
+    if (!a->open)
+        return;
+    int want_paused = a->explicit_paused || a->lease_paused;
+    if (want_paused && !a->paused) {
+        if (mci_cmd("pause %s", a->mci_alias) == 0)
+            a->paused = 1;
+    } else if (!want_paused && a->paused) {
+        if (mci_cmd("resume %s", a->mci_alias) == 0)
+            a->paused = 0;
+    }
+}
+
 /* Stop+close an alias ONLY if it is open. Closing an already-closed
  * alias is MCI error 263, which used to spam the console on every
  * zone<->battle transition (Lua STOPs the alias, then the next PLAY on
@@ -163,6 +206,8 @@ static void close_alias(Alias *a)
     mci_cmd("close %s", a->mci_alias);
     a->open = 0;
     a->paused = 0;
+    a->explicit_paused = 0;
+    a->lease_paused = 0;
     a->looping = 0;
 }
 
@@ -172,6 +217,40 @@ static const char *type_for_path(const char *path)
     if (ext && _stricmp(ext, ".wav") == 0)
         return "waveaudio";
     return "mpegvideo"; /* .mp3 and anything else: MCI mpegvideo handles mp3 */
+}
+
+/* Strict integer token: whole token must be a number in range. */
+static int parse_long_strict(const char *text, long lo, long hi, long *out)
+{
+    if (!text || !*text) return 0;
+    char *end = NULL;
+    long v = strtol(text, &end, 10);
+    if (!end || *end != '\0' || v < lo || v > hi) return 0;
+    *out = v;
+    return 1;
+}
+
+/* Path validation (v1.4): absolute .mp3/.wav, no quote/control chars
+ * (a quote would break out of the quoted MCI open command), exists
+ * and is not a directory. */
+static int valid_audio_path(const char *path)
+{
+    if (!path || !*path || strlen(path) >= MAX_PATH_LEN)
+        return 0;
+    for (const unsigned char *q = (const unsigned char *)path; *q; q++)
+        if (*q < 0x20 || *q == '"')
+            return 0;
+    int absolute = (isalpha((unsigned char)path[0]) && path[1] == ':' &&
+                    (path[2] == '\\' || path[2] == '/')) ||
+                   (path[0] == '\\' && path[1] == '\\');
+    if (!absolute)
+        return 0;
+    const char *ext = strrchr(path, '.');
+    if (!ext || (_stricmp(ext, ".mp3") != 0 && _stricmp(ext, ".wav") != 0))
+        return 0;
+    DWORD attr = GetFileAttributesA(path);
+    return attr != INVALID_FILE_ATTRIBUTES &&
+           !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 /* ------------------------------------------------------------------ */
@@ -216,7 +295,13 @@ static void handle_play(SOCKET s, const struct sockaddr_in *from,
         sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
         return;
     }
-    int volume = atoi(vol_start);
+    long volume_l = 0;
+    if (!parse_long_strict(vol_start, 0, 1000, &volume_l)) {
+        const char *e = "ERR PLAY bad volume";
+        sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
+        return;
+    }
+    int volume = (int)volume_l;
     if (volume < 0) volume = 0;
     if (volume > 1000) volume = 1000;
 
@@ -230,8 +315,8 @@ static void handle_play(SOCKET s, const struct sockaddr_in *from,
     }
 
     Alias *a = find_alias(alias_name);
-    if (!a || !*path) {
-        const char *e = "ERR PLAY bad alias or empty path";
+    if (!a || !valid_audio_path(path)) {
+        const char *e = "ERR PLAY bad alias or invalid path";
         sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
         return;
     }
@@ -277,7 +362,10 @@ static void handle_play(SOCKET s, const struct sockaddr_in *from,
     a->loop_end_ms = 0;
     a->looping = 0;
     a->paused = 0;
+    a->explicit_paused = 0;
+    a->lease_paused = lease_bad();
     a->last_loop_ms = 0;
+    apply_pause_state(a); /* started under a bad lease: latch paused */
 
     char reply[64];
     snprintf(reply, sizeof(reply), "OK %s", a->name);
@@ -318,7 +406,7 @@ static void handle_playloop(SOCKET s, const struct sockaddr_in *from,
         /* volume = last token */
         char *sp = strrchr(alias_end, ' ');
         if (!sp) goto bad_args;
-        volume = atol(sp + 1);
+        if (!parse_long_strict(sp + 1, 0, 1000, &volume)) goto bad_args;
         *sp = '\0';
         len = strlen(alias_end);
         while (len > 0 && isspace((unsigned char)alias_end[len - 1]))
@@ -326,7 +414,7 @@ static void handle_playloop(SOCKET s, const struct sockaddr_in *from,
         /* end_ms = new last token */
         sp = strrchr(alias_end, ' ');
         if (!sp) goto bad_args;
-        end_ms = atol(sp + 1);
+        if (!parse_long_strict(sp + 1, 0, 86400000L, &end_ms)) goto bad_args;
         *sp = '\0';
         len = strlen(alias_end);
         while (len > 0 && isspace((unsigned char)alias_end[len - 1]))
@@ -334,7 +422,7 @@ static void handle_playloop(SOCKET s, const struct sockaddr_in *from,
         /* start_ms = new last token */
         sp = strrchr(alias_end, ' ');
         if (!sp) goto bad_args;
-        start_ms = atol(sp + 1);
+        if (!parse_long_strict(sp + 1, 0, 86400000L, &start_ms)) goto bad_args;
         *sp = '\0';
     }
     if (volume < 0) volume = 0;
@@ -352,8 +440,8 @@ static void handle_playloop(SOCKET s, const struct sockaddr_in *from,
     }
 
     Alias *a = find_alias(alias_name);
-    if (!a || !*path) {
-        const char *e = "ERR PLAYLOOP bad alias or empty path";
+    if (!a || !valid_audio_path(path) || (end_ms > 0 && end_ms <= start_ms)) {
+        const char *e = "ERR PLAYLOOP bad alias, invalid path or range";
         sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
         return;
     }
@@ -408,7 +496,10 @@ static void handle_playloop(SOCKET s, const struct sockaddr_in *from,
     a->loop_end_ms = end_ms;
     a->looping = 1;
     a->paused = 0;
+    a->explicit_paused = 0;
+    a->lease_paused = lease_bad();
     a->last_loop_ms = GetTickCount();
+    apply_pause_state(a);
 
     char reply[64];
     snprintf(reply, sizeof(reply), "OK %s", a->name);
@@ -445,26 +536,27 @@ static void handle_simple(SOCKET s, const struct sockaddr_in *from,
         a->loop_end_ms = 0;
         a->looping = 0;
         a->paused = 0;
+        a->explicit_paused = 0;
+        a->lease_paused = 0;
         a->last_loop_ms = 0;
     } else if (_stricmp(verb, "PAUSE") == 0) {
-        if (a->open) {
-            rc = mci_cmd("pause %s", a->mci_alias);
-            if (rc == 0)
-                a->paused = 1;
-        }
+        a->explicit_paused = 1; /* latched even if alias not open yet */
+        apply_pause_state(a);
     } else if (_stricmp(verb, "RESUME") == 0) {
-        if (a->open) {
-            rc = mci_cmd("resume %s", a->mci_alias);
-            if (rc == 0)
-                a->paused = 0;
-        }
+        a->explicit_paused = 0; /* lease latch may still hold it paused */
+        apply_pause_state(a);
     } else if (_stricmp(verb, "VOLUME") == 0) {
-        int volume = atoi(extra ? extra : "500");
+        long volume_l = 500;
+        if (!parse_long_strict(extra ? extra : "500", 0, 1000, &volume_l))
+            rc = 1;
+        int volume = (int)volume_l;
         if (volume < 0) volume = 0;
         if (volume > 1000) volume = 1000;
-        a->volume = volume;
-        if (a->open)
-            rc = mci_cmd("setaudio %s volume to %d", a->mci_alias, volume);
+        if (rc == 0) {
+            a->volume = volume;
+            if (a->open)
+                rc = mci_cmd("setaudio %s volume to %d", a->mci_alias, volume);
+        }
     }
 
     char reply[64];
@@ -486,6 +578,8 @@ static void handle_status(SOCKET s, const struct sockaddr_in *from)
         if (a->open && a->file[0]) {
             if (mci_mode(a, mode, sizeof(mode)) != 0)
                 strcpy(mode, "stopped");
+            if (a->explicit_paused || a->lease_paused)
+                strcpy(mode, "paused");
         }
         w += snprintf(w, sizeof(out) - (w - out), " %s:%s:%s",
                       a->name, mode, a->file[0] ? a->file : "-");
@@ -510,7 +604,7 @@ static void poll_loops(void)
 {
     for (int i = 0; i < 2; i++) {
         Alias *a = &g_aliases[i];
-        if (!a->open || !a->looping || a->paused || !a->file[0])
+        if (!a->open || !a->looping || a->paused || a->explicit_paused || a->lease_paused || !a->file[0])
             continue;
         if ((GetTickCount() - a->last_loop_ms) < 1000)
             continue;
@@ -573,30 +667,206 @@ static DWORD g_discord_next_retry = 0;
 static DWORD g_discord_last_send = 0;
 static unsigned long g_discord_nonce = 0;
 
+/* Async pipe I/O (v1.4): overlapped reads/writes so a hung Discord
+ * can never stall the audio/lease loop. One write frame in flight;
+ * newer presence coalesces into pending flags and sends after. */
+static OVERLAPPED g_discord_read_ov;
+static OVERLAPPED g_discord_write_ov;
+static HANDLE g_discord_read_event = NULL;
+static HANDLE g_discord_write_event = NULL;
+static int g_discord_read_pending = 0;
+static int g_discord_write_pending = 0;
+static int g_discord_write_is_clear = 0;
+static int g_discord_handshaking = 0;
+static char g_discord_read_buf[4096];
+static char g_discord_frame_buf[8192];
+static size_t g_discord_frame_len = 0;
+static char g_discord_write_buf[2048];
+static size_t g_discord_write_len = 0;
+static size_t g_discord_write_sent = 0;
+
 static void discord_disconnect(void)
 {
     if (g_discord_pipe != INVALID_HANDLE_VALUE) {
+        CancelIoEx(g_discord_pipe, NULL);
         CloseHandle(g_discord_pipe);
         g_discord_pipe = INVALID_HANDLE_VALUE;
     }
-    g_discord_next_retry = GetTickCount() + 15000;
+    g_discord_read_pending = 0;
+    g_discord_write_pending = 0;
+    g_discord_handshaking = 0;
+    g_discord_frame_len = 0;
+    if (g_discord_next_retry == 0 ||
+        (long)(g_discord_next_retry - GetTickCount()) < 15000)
+        g_discord_next_retry = GetTickCount() + 15000;
     if (g_discord_wanted)
         g_discord_pending = 1; /* re-send after reconnect */
 }
 
-static int discord_write_frame(int opcode, const char *json)
+/* Start/continue writing g_discord_write_buf[sent..len). */
+static int discord_start_write(void)
 {
+    memset(&g_discord_write_ov, 0, sizeof(g_discord_write_ov));
+    if (!g_discord_write_event)
+        g_discord_write_event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    ResetEvent(g_discord_write_event);
+    g_discord_write_ov.hEvent = g_discord_write_event;
+    DWORD written = 0;
+    if (WriteFile(g_discord_pipe,
+                  g_discord_write_buf + g_discord_write_sent,
+                  (DWORD)(g_discord_write_len - g_discord_write_sent),
+                  &written, &g_discord_write_ov)) {
+        g_discord_write_sent += written;
+        if (g_discord_write_sent >= g_discord_write_len) {
+            g_discord_write_pending = 0;
+            g_discord_handshaking = 0;
+            g_discord_last_send = GetTickCount();
+            return 1;
+        }
+        return discord_start_write(); /* partial: write remainder */
+    }
+    if (GetLastError() == ERROR_IO_PENDING) {
+        g_discord_write_pending = 1;
+        return 1;
+    }
+    discord_disconnect();
+    return 0;
+}
+
+static int discord_queue_frame(int opcode, const char *json, int is_clear)
+{
+    if (g_discord_pipe == INVALID_HANDLE_VALUE || g_discord_write_pending)
+        return 0;
+    size_t json_len = strlen(json);
+    if (json_len + 8 > sizeof(g_discord_write_buf))
+        return 0;
     unsigned int header[2];
     header[0] = (unsigned int)opcode;
-    header[1] = (unsigned int)strlen(json);
-    DWORD written = 0;
-    if (!WriteFile(g_discord_pipe, header, sizeof(header), &written, NULL) ||
-        written != sizeof(header))
-        return 0;
-    if (!WriteFile(g_discord_pipe, json, header[1], &written, NULL) ||
-        written != header[1])
-        return 0;
+    header[1] = (unsigned int)json_len;
+    memcpy(g_discord_write_buf, header, 8);
+    memcpy(g_discord_write_buf + 8, json, json_len);
+    g_discord_write_len = json_len + 8;
+    g_discord_write_sent = 0;
+    g_discord_write_is_clear = is_clear;
+    return discord_start_write();
+}
+
+/* Poll write completion; returns 1 when no write is in flight. */
+static int discord_poll_write(void)
+{
+    if (!g_discord_write_pending) {
+        g_discord_handshaking = 0; /* sync-completed handshake */
+        return 1;
+    }
+    DWORD done = 0;
+    if (!GetOverlappedResult(g_discord_pipe, &g_discord_write_ov,
+                             &done, FALSE)) {
+        if (GetLastError() == ERROR_IO_INCOMPLETE)
+            return 0;
+        discord_disconnect();
+        return 1;
+    }
+    g_discord_write_pending = 0;
+    g_discord_write_sent += done;
+    if (g_discord_write_sent < g_discord_write_len)
+        return discord_start_write() ? 0 : 1;
+    g_discord_handshaking = 0;
+    g_discord_last_send = GetTickCount();
     return 1;
+}
+
+static void discord_start_read(void)
+{
+    if (g_discord_pipe == INVALID_HANDLE_VALUE || g_discord_read_pending)
+        return;
+    memset(&g_discord_read_ov, 0, sizeof(g_discord_read_ov));
+    if (!g_discord_read_event)
+        g_discord_read_event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    ResetEvent(g_discord_read_event);
+    g_discord_read_ov.hEvent = g_discord_read_event;
+    DWORD got = 0;
+    if (ReadFile(g_discord_pipe, g_discord_read_buf,
+                 sizeof(g_discord_read_buf), &got, &g_discord_read_ov)) {
+        /* Completed synchronously: stash via frame buffer next poll by
+         * treating it as pending with the event set. */
+        g_discord_read_pending = 1;
+        SetEvent(g_discord_read_event);
+        /* Remember byte count in Offset (unused for pipes). */
+        g_discord_read_ov.Offset = got;
+        return;
+    }
+    if (GetLastError() == ERROR_IO_PENDING) {
+        g_discord_read_pending = 1;
+        g_discord_read_ov.Offset = 0xFFFFFFFF;
+        return;
+    }
+    discord_disconnect();
+}
+
+/* Parse complete IPC frames; surface READY / ERROR instead of
+ * discarding replies (a rejected app id used to retry silently). */
+static void discord_parse_frames(void)
+{
+    for (;;) {
+        if (g_discord_frame_len < 8)
+            return;
+        unsigned int opcode, len;
+        memcpy(&opcode, g_discord_frame_buf, 4);
+        memcpy(&len, g_discord_frame_buf + 4, 4);
+        if (len > 65536) { discord_disconnect(); return; }
+        if (g_discord_frame_len < 8 + (size_t)len)
+            return;
+        char json[4096];
+        size_t copy = len < sizeof(json) - 1 ? len : sizeof(json) - 1;
+        memcpy(json, g_discord_frame_buf + 8, copy);
+        json[copy] = '\0';
+        size_t used = 8 + (size_t)len;
+        memmove(g_discord_frame_buf, g_discord_frame_buf + used,
+                g_discord_frame_len - used);
+        g_discord_frame_len -= used;
+        if (strstr(json, "\"READY\"")) {
+            printf("[melodiel_helper] Discord presence ready\n");
+            fflush(stdout);
+        } else if (strstr(json, "\"ERROR\"") ||
+                   strstr(json, "invalid_client") ||
+                   strstr(json, "Invalid Client")) {
+            fprintf(stderr, "[melodiel_helper] Discord rejected presence: %.200s\n", json);
+            g_discord_next_retry = GetTickCount() + 60000;
+            discord_disconnect();
+            return;
+        }
+        (void)opcode;
+    }
+}
+
+static void discord_poll_read(void)
+{
+    if (g_discord_pipe == INVALID_HANDLE_VALUE)
+        return;
+    if (!g_discord_read_pending) {
+        discord_start_read();
+        return;
+    }
+    DWORD got = 0;
+    if (g_discord_read_ov.Offset != 0xFFFFFFFF) {
+        got = g_discord_read_ov.Offset; /* synchronous completion */
+    } else if (!GetOverlappedResult(g_discord_pipe, &g_discord_read_ov,
+                                    &got, FALSE)) {
+        if (GetLastError() == ERROR_IO_INCOMPLETE)
+            return;
+        discord_disconnect();
+        return;
+    }
+    g_discord_read_pending = 0;
+    if (got == 0) { discord_disconnect(); return; }
+    if (g_discord_frame_len + got > sizeof(g_discord_frame_buf))
+        g_discord_frame_len = 0; /* desync: drop */
+    memcpy(g_discord_frame_buf + g_discord_frame_len,
+           g_discord_read_buf, got);
+    g_discord_frame_len += got;
+    discord_parse_frames();
+    if (g_discord_pipe != INVALID_HANDLE_VALUE)
+        discord_start_read();
 }
 
 static int discord_connect(void)
@@ -605,17 +875,20 @@ static int discord_connect(void)
     for (int i = 0; i <= 9; i++) {
         snprintf(name, sizeof(name), "\\\\.\\pipe\\discord-ipc-%d", i);
         HANDLE h = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
-                               OPEN_EXISTING, 0, NULL);
+                               OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
         if (h == INVALID_HANDLE_VALUE)
             continue;
         g_discord_pipe = h;
+        g_discord_frame_len = 0;
         char hs[96];
         snprintf(hs, sizeof(hs), "{\"v\":1,\"client_id\":\"%s\"}",
                  g_discord_app_id);
-        if (!discord_write_frame(0, hs)) {
+        g_discord_handshaking = 1;
+        if (!discord_queue_frame(0, hs, 0)) {
             discord_disconnect();
             return 0;
         }
+        discord_start_read();
         printf("[melodiel_helper] Discord IPC connected (%s)\n", name);
         fflush(stdout);
         return 1;
@@ -652,8 +925,11 @@ static void discord_json_escape(char *dst, size_t cap, const char *src)
 
 static void discord_send_activity(void)
 {
+    if (g_discord_write_pending || g_discord_handshaking)
+        return; /* coalesce: pending flags send after */
     char json[1200];
-    if (g_discord_clear_pending) {
+    int is_clear = g_discord_clear_pending;
+    if (is_clear) {
         snprintf(json, sizeof(json),
                  "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%lu,"
                  "\"activity\":null},\"nonce\":\"%lu\"}",
@@ -669,32 +945,21 @@ static void discord_send_activity(void)
                  (unsigned long)GetCurrentProcessId(), details, state,
                  g_discord_start, ++g_discord_nonce);
     }
-    if (!discord_write_frame(1, json)) {
-        discord_disconnect();
-        return;
+    if (discord_queue_frame(1, json, is_clear)) {
+        g_discord_pending = 0;
+        g_discord_clear_pending = 0;
     }
-    g_discord_last_send = GetTickCount();
-    g_discord_pending = 0;
-    g_discord_clear_pending = 0;
 }
 
-/* Called every main-loop tick (100ms): drain Discord replies (READY /
- * SET_ACTIVITY acks, discarded), reconnect when due, send pending
- * presence subject to the 4s floor. Never blocks the audio loop:
- * PeekNamedPipe only, reads only what is already there. */
+/* Called every main-loop tick (100ms): async read/write completion,
+ * reconnect when due, send pending presence subject to the 4s floor.
+ * Never blocks the audio/lease loop. */
 static void poll_discord(void)
 {
     if (g_discord_pipe != INVALID_HANDLE_VALUE) {
-        DWORD avail = 0;
-        if (!PeekNamedPipe(g_discord_pipe, NULL, 0, NULL, &avail, NULL)) {
-            discord_disconnect(); /* Discord closed / restarted */
-        } else if (avail > 0) {
-            char buf[4096];
-            DWORD got = 0;
-            DWORD want = avail < sizeof(buf) ? avail : sizeof(buf);
-            if (!ReadFile(g_discord_pipe, buf, want, &got, NULL))
-                discord_disconnect();
-        }
+        discord_poll_write();
+        if (g_discord_pipe != INVALID_HANDLE_VALUE)
+            discord_poll_read();
     }
     if (!g_discord_wanted && !g_discord_clear_pending)
         return;
@@ -708,6 +973,18 @@ static void poll_discord(void)
         (g_discord_last_send == 0 ||
          GetTickCount() - g_discord_last_send >= 4000))
         discord_send_activity();
+}
+
+/* Clear presence (lease expiry/unfocus, DISCORD_CLEAR, quit). */
+static void discord_clear_now(void)
+{
+    g_discord_wanted = 0;
+    g_discord_pending = 0;
+    if (g_discord_pipe != INVALID_HANDLE_VALUE) {
+        g_discord_clear_pending = 1;
+        g_discord_last_send = 0; /* clear promptly, ignore the floor */
+        poll_discord();
+    }
 }
 
 /* DISCORD\t<app_id>\t<details>\t<state>\t<start_epoch> */
@@ -725,7 +1002,7 @@ static void handle_discord(SOCKET s, const struct sockaddr_in *from,
         *p++ = '\0';
         fields[n++] = p;
     }
-    int app_ok = (n == 4 && fields[0][0]);
+    int app_ok = (n == 4 && strlen(fields[0]) >= 17 && strlen(fields[0]) <= 20 && fields[1][0] && fields[2][0]);
     if (app_ok) {
         for (const char *q = fields[0]; *q; q++)
             if (!isdigit((unsigned char)*q)) app_ok = 0;
@@ -738,8 +1015,13 @@ static void handle_discord(SOCKET s, const struct sockaddr_in *from,
     if (strcmp(g_discord_app_id, fields[0]) != 0) {
         /* New application id: drop the old pipe, re-handshake. */
         if (g_discord_pipe != INVALID_HANDLE_VALUE) {
+            CancelIoEx(g_discord_pipe, NULL);
             CloseHandle(g_discord_pipe);
             g_discord_pipe = INVALID_HANDLE_VALUE;
+            g_discord_read_pending = 0;
+            g_discord_write_pending = 0;
+            g_discord_handshaking = 0;
+            g_discord_frame_len = 0;
         }
         g_discord_next_retry = 0;
         strncpy(g_discord_app_id, fields[0], sizeof(g_discord_app_id) - 1);
@@ -749,7 +1031,15 @@ static void handle_discord(SOCKET s, const struct sockaddr_in *from,
     g_discord_details[sizeof(g_discord_details) - 1] = '\0';
     strncpy(g_discord_state, fields[2], sizeof(g_discord_state) - 1);
     g_discord_state[sizeof(g_discord_state) - 1] = '\0';
-    g_discord_start = strtoll(fields[3], NULL, 10);
+    {
+        char *endp = NULL;
+        g_discord_start = strtoll(fields[3], &endp, 10);
+        if (!endp || *endp != '\0' || g_discord_start <= 0) {
+            const char *e = "ERR DISCORD bad start_epoch";
+            sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
+            return;
+        }
+    }
     g_discord_wanted = 1;
     g_discord_clear_pending = 0;
     g_discord_pending = 1;
@@ -760,15 +1050,92 @@ static void handle_discord(SOCKET s, const struct sockaddr_in *from,
 
 static void handle_discord_clear(SOCKET s, const struct sockaddr_in *from)
 {
-    g_discord_wanted = 0;
-    g_discord_pending = 0;
-    if (g_discord_pipe != INVALID_HANDLE_VALUE) {
-        g_discord_clear_pending = 1;
-        g_discord_last_send = 0; /* clear promptly, ignore the floor */
-        poll_discord();
-    }
+    discord_clear_now();
     const char *r = "OK discord";
     sendto(s, r, (int)strlen(r), 0, (const struct sockaddr *)from, sizeof(*from));
+}
+
+/* ------------------------------------------------------------------ */
+/* Owner/focus lease (v1.4)                                            */
+/* ------------------------------------------------------------------ */
+
+static void lease_apply(void)
+{
+    int bad = lease_bad();
+    for (int i = 0; i < 2; i++) {
+        if (g_aliases[i].lease_paused != bad) {
+            g_aliases[i].lease_paused = bad;
+            apply_pause_state(&g_aliases[i]);
+        }
+    }
+    if (bad)
+        discord_clear_now();
+}
+
+/* LEASE <owner_id> <focused 0|1> <ttl_ms> */
+static void handle_lease(SOCKET s, const struct sockaddr_in *from,
+                         const char *args)
+{
+    char owner[65], foc[8], ttl_text[16];
+    owner[0] = foc[0] = ttl_text[0] = '\0';
+    if (sscanf(args, "%64s %7s %15s", owner, foc, ttl_text) != 3) {
+        const char *e = "ERR LEASE needs <owner_id> <focused> <ttl_ms>";
+        sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
+        return;
+    }
+    for (const char *q = owner; *q; q++) {
+        if (!isalnum((unsigned char)*q) && *q != '-' && *q != '_') {
+            const char *e = "ERR LEASE bad owner_id";
+            sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
+            return;
+        }
+    }
+    long focused = 0, ttl = 0;
+    if (!parse_long_strict(foc, 0, 1, &focused) ||
+        !parse_long_strict(ttl_text, 1000, 30000, &ttl)) {
+        const char *e = "ERR LEASE bad focused/ttl";
+        sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
+        return;
+    }
+    DWORD now = GetTickCount();
+    int same_owner = g_lease_seen && strcmp(g_lease_owner, owner) == 0;
+    int old_live_focused = g_lease_seen && !g_lease_expired &&
+                           g_lease_focused &&
+                           (long)(g_lease_expiry - now) > 0;
+    /* A different client may take the lease only when the old owner
+     * is unfocused or expired (focused steal / crash recovery). A
+     * live focused owner is never displaced by a stray heartbeat. */
+    if (!same_owner && old_live_focused && g_lease_owner[0]) {
+        const char *e = "ERR lease owned";
+        sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)from, sizeof(*from));
+        return;
+    }
+    int was_bad = lease_bad();
+    strncpy(g_lease_owner, owner, sizeof(g_lease_owner) - 1);
+    g_lease_owner[sizeof(g_lease_owner) - 1] = '\0';
+    g_lease_seen = 1;
+    g_lease_focused = (int)focused;
+    g_lease_expired = 0;
+    g_lease_expiry = now + (DWORD)ttl;
+    lease_apply();
+    if (was_bad && !lease_bad())
+        printf("[melodiel_helper] lease recovered (focused owner heartbeat)\n"), fflush(stdout);
+    const char *r = "OK lease";
+    sendto(s, r, (int)strlen(r), 0, (const struct sockaddr *)from, sizeof(*from));
+}
+
+/* Expiry poll: heartbeat stopped (crash/hang/minimize) -> pause both
+ * aliases latched + clear Discord. Runs every main-loop tick. */
+static void poll_lease(void)
+{
+    if (!g_lease_seen || g_lease_expired)
+        return;
+    if ((long)(GetTickCount() - g_lease_expiry) >= 0) {
+        g_lease_expired = 1;
+        printf("[melodiel_helper] lease expired - pausing music, clearing Discord\n");
+        fflush(stdout);
+        lease_apply();
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -804,7 +1171,7 @@ int main(void)
         return 1;
     }
 
-    printf("[melodiel_helper] ZoneMusic audio helper listening on 127.0.0.1:%d\n", HELPER_PORT);
+    printf("[melodiel_helper] Melodiel helper 1.4 listening on 127.0.0.1:%d\n", HELPER_PORT);
     printf("[melodiel_helper] Keep this window open while you play. Close it to stop the music helper.\n");
     fflush(stdout);
 
@@ -829,6 +1196,7 @@ int main(void)
 
         /* No packet this tick: just poll the loops and wait again. */
         if (ready == 0) {
+            poll_lease();
             poll_loops();
             poll_discord();
             continue;
@@ -857,12 +1225,14 @@ int main(void)
          * fields, so they must be matched before the verb split. */
         if (strncmp(buf, "DISCORD\t", 8) == 0) {
             handle_discord(s, &from, buf + 8);
+            poll_lease();
             poll_loops();
             poll_discord();
             continue;
         }
         if (strcmp(buf, "DISCORD_CLEAR") == 0) {
             handle_discord_clear(s, &from);
+            poll_lease();
             poll_loops();
             poll_discord();
             continue;
@@ -884,8 +1254,10 @@ int main(void)
             verb[sizeof(verb) - 1] = '\0';
         }
 
-        if (_stricmp(verb, "PING") == 0) {
-            const char *r = "PONG melodiel 1.3";
+        if (_stricmp(verb, "LEASE") == 0) {
+            handle_lease(s, &from, args);
+        } else if (_stricmp(verb, "PING") == 0) {
+            const char *r = "PONG melodiel 1.4";
             sendto(s, r, (int)strlen(r), 0, (const struct sockaddr *)&from, sizeof(from));
         } else if (_stricmp(verb, "PLAY") == 0) {
             handle_play(s, &from, args);
@@ -894,9 +1266,13 @@ int main(void)
         } else if (_stricmp(verb, "STOP") == 0 || _stricmp(verb, "PAUSE") == 0 ||
                    _stricmp(verb, "RESUME") == 0) {
             /* args = alias */
-            char alias[32];
-            sscanf(args, "%31s", alias);
-            handle_simple(s, &from, verb, alias, NULL);
+            char alias[32] = "";
+            if (sscanf(args, "%31s", alias) == 1)
+                handle_simple(s, &from, verb, alias, NULL);
+            else {
+                const char *e = "ERR needs <alias>";
+                sendto(s, e, (int)strlen(e), 0, (const struct sockaddr *)&from, sizeof(from));
+            }
         } else if (_stricmp(verb, "VOLUME") == 0) {
             /* args = "<alias> <volume>" */
             char alias[32], vol[16];
@@ -917,16 +1293,19 @@ int main(void)
 
         /* Every iteration ends by polling the loops (a packet may have
          * arrived just as a loop ended). */
+        poll_lease();
         poll_loops();
         poll_discord();
     }
 
-    /* Clear Discord presence before exiting. */
+    /* Clear Discord presence before exiting (flush async write). */
     if (g_discord_pipe != INVALID_HANDLE_VALUE) {
-        g_discord_wanted = 0;
-        g_discord_pending = 0;
-        g_discord_clear_pending = 1;
-        discord_send_activity();
+        discord_clear_now();
+        for (int i = 0; i < 50 && g_discord_write_pending; i++) {
+            Sleep(10);
+            discord_poll_write();
+        }
+        CancelIoEx(g_discord_pipe, NULL);
         CloseHandle(g_discord_pipe);
         g_discord_pipe = INVALID_HANDLE_VALUE;
     }

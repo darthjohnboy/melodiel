@@ -4,7 +4,7 @@
 
 ![Melodiel in game](screenshot.png)
 
-**Version 1.8.5** (helper 1.3) — dynamic zone / battle / boss music for
+**Version 1.9.0** (helper 1.4) — dynamic zone / battle / boss music for
 Final Fantasy XI on [Windower 4](https://www.windower.net/).
 
 Melodiel replaces the game's music with your own tracks: a day and night
@@ -26,7 +26,9 @@ as a Windower addon.
   Mog House gets its own day/night theme.
 - **Battle music** — solo vs party variants, starting after a short delay
   (default 3s) so chaining mobs doesn't restart the track, with a grace
-  period after disengage.
+  period after disengage. `battle_default_solo` / `battle_default_party`
+  cover every zone with no specific battle track, so two files give
+  full-game battle coverage.
 - **Boss themes** — matched by target name, and they also trigger when the
   boss is claimed by your party even if you never engage (Bard/caster).
 - **Crossfades and looping** — zone/battle transitions fade; zone tracks
@@ -34,8 +36,11 @@ as a Windower addon.
   (`sounds/loops.txt`) and display titles (`sounds/titles.txt`).
 - **Engine handoff** — the game's BGM is silenced while a cover plays and
   restored for cutscenes and in zones with no custom track.
-- **Focus pause** — music pauses when the game window loses focus
-  (alt-tab) and resumes when you tab back in.
+- **Focus pause + helper lease** — music pauses when the game window
+  loses focus (alt-tab) and resumes when you tab back in. With helper
+  1.4 the addon also heartbeats an owner/focus lease every second: if
+  the client crashes, hangs, or stalls, the helper pauses both music
+  channels and clears Discord presence on its own within 5 seconds.
 - **Multibox-safe** — only one client plays music. The focused client owns
   playback; alt-tabbing to another client hands ownership (and the correct
   track for that character) over within a couple of seconds. The silent
@@ -71,15 +76,16 @@ as a Windower addon.
 
 ### Discord Rich Presence setup (optional, 1.8.0+)
 
-Presence is off by default (opt-in) and needs helper 1.3+. As of
+Presence is off by default (opt-in) and needs helper 1.3+ (1.4 for the crash/focus lease). As of
 1.8.1 the public Melodiel Discord application id is built in, so
 there is no developer-portal setup — just turn it on:
 
 1. **Swap the helper first.** Close the running helper window, replace
-   `Windower/addons/melodiel/melodiel_helper.exe` with helper 1.3
+   `Windower/addons/melodiel/melodiel_helper.exe` with helper 1.4
    (release asset, or build `helper/`), keeping that exact filename.
-   The helper never auto-updates, so this step is by hand. On helper
-   1.2 the presence command errors in chat; music is unaffected.
+   The helper never auto-updates, so this step is by hand. On an older
+   helper the addon warns once in chat; music still works, but the
+   crash/focus lease needs 1.4.
 2. With the Discord desktop app running, in game:
    `//lua reload melodiel`, then `//mel discord on`.
    Check your Discord profile for track + zone + elapsed time.
@@ -116,12 +122,18 @@ Drop files in `sounds/` (created on first load if missing), then
 | `night_<zone>.mp3` / `.wav` | Zone idle theme, nighttime (hour 18–5) |
 | `battle_<zone>_solo.mp3` / `.wav` | Battle theme when solo |
 | `battle_<zone>_party.mp3` / `.wav` | Battle theme when in a party |
+| `battle_default_solo.mp3` / `battle_default_party.mp3` | Generic battle fallback for zones with no battle track |
+| `day_default.mp3` / `night_default.mp3` | Generic zone fallback (opt-in: `//mel defaultzone on`) |
 | `<boss>_battle.mp3` / `.wav` | Boss theme, matched by target name (lowercase, spaces → `_`) |
 | `moghouse_day.mp3` / `moghouse_night.mp3` | Mog House theme |
 
-`<zone>` is the zone ID (e.g. `day_100.mp3` = West Ronfaure day theme). If
-only one of day/night exists for a zone it plays for both; same for the
-battle variants. City districts resolve to one canonical zone, so you only
+`<zone>` is the zone ID (e.g. `day_100.mp3` = West Ronfaure day theme;
+`day_130`/`night_130` = Ru'Aun Gardens). If only one of day/night exists
+for a zone it plays for both; same for the battle variants. Specific
+zone tracks always win over the generic defaults. Battle defaults are
+used as soon as the files exist; day/night defaults stay off until
+`//mel defaultzone on`, so uncovered zones keep engine music unless you
+opt in. City districts resolve to one canonical zone, so you only
 need one file per city: San d'Oria → `day_230`, Bastok → `day_234`,
 Windurst → `day_238`, Jeuno → `day_246`, Ronfaure → `day_100`,
 Gustaberg → `day_106`, Sarutabaruta → `day_115`.
@@ -144,6 +156,7 @@ the region repeats), and display titles in `sounds/titles.txt`
 | `//mel volume <0-1000>` | Set volume (default 500) |
 | `//mel delay <seconds>` | Battle start delay (default 3s) |
 | `//mel zone [on\|off\|toggle]` | Turn music on/off for the current zone |
+| `//mel defaultzone [on\|off\|toggle]` | Let `day_default`/`night_default` cover every zone (default off) |
 | `//mel announce [on\|off\|toggle]` | Print the song name to chat when a track starts (default on) |
 | `//mel discord [on\|off\|toggle\|status\|id <application_id>]` | Discord Rich Presence now-playing (default off; `//mel discord on`, app id built in, `id` overrides with your own) |
 | `//mel status` | Zone, current tracks, helper state, and which client owns music when multiboxing |
