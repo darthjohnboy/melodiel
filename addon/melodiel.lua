@@ -39,7 +39,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.8.4'
+_addon.version = '1.8.5'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -733,6 +733,9 @@ local mb = {
     was_owner = false,
     last_announced = nil,  -- last file printed to chat (v1.7.7 dedupe)
     discord_last = nil,    -- last presence key sent to helper (v1.8.0 dedupe)
+    last_reply = 0,        -- os.clock() of last helper reply (v1.8.5 liveness)
+    helper_version = nil,  -- version string from PONG (v1.8.5)
+    err_last = {},         -- rate-limited tick error reports (v1.8.5)
     discord_started = nil, -- os.time() the current presence track started
     stale = 6,  -- seconds without heartbeat = owner gone
     lock_path = ((os.getenv('TEMP') or windower.addon_path)
@@ -757,7 +760,7 @@ function mb.raw_focused()
     if ok then
         return f
     end
-    return true
+    return false  -- v1.8.5 fail closed: unknown focus = not focused
 end
 
 -- True when the cover may be audible: pause_on_unfocus off, focus API
@@ -771,7 +774,7 @@ local function game_focused()
     if ok then
         return f
     end
-    return true
+    return false  -- v1.8.5 fail closed: must not play unfocused
 end
 -- v1.7.7: print the song name to the chat log when a track starts
 -- (zone-in, day/night change, battle/boss start, browser preview).
@@ -795,6 +798,21 @@ function mb.announce(alias, file)
             :gsub('%.[^.]+$', ''):gsub('_', ' ')
     end
     chat(207, (alias == 'battle' and 'Battle: ' or 'Now playing: ') .. name)
+end
+
+-- v1.8.5: tick subsystems used to pcall-and-discard, so a persistent
+-- bug was silent no-music with zero diagnostics. Report each failing
+-- subsystem at most once a minute.
+function mb.guarded(name, fn, arg)
+    local ok, err = pcall(fn, arg)
+    if not ok then
+        local now = os.clock()
+        if now - (mb.err_last[name] or -999) >= 60 then
+            mb.err_last[name] = now
+            chat(167, 'Melodiel error in ' .. name .. ': ' .. tostring(err))
+        end
+    end
+    return ok
 end
 
 local engage_since = nil
@@ -890,7 +908,15 @@ function mb.discord_update(force)
         return
     end
     local app_id = discord_app_id()
-    if not settings.discord or not app_id:match('^%d+$') then
+    -- v1.8.5 gates: no presence while disabled, logged out, helper
+    -- down (the send would be lost but deduped as sent), or paused
+    -- unfocused ("Now playing" while silent).
+    local logged_in = false
+    local okp, player = pcall(windower.ffxi.get_player)
+    if okp and player and player.name then logged_in = true end
+    if not settings.discord or not settings.enabled or not logged_in
+        or not helper_ok or not game_focused()
+        or not app_id:match('^%d+$') then
         if mb.discord_last ~= nil then
             mb.discord_last = nil
             udp_send('DISCORD_CLEAR')
@@ -976,9 +1002,18 @@ local function drain_replies()
             break
         end
         data = data:gsub('[\r\n]+$', '')
+        mb.last_reply = os.clock()  -- v1.8.5 liveness stamp, any reply
         if data:sub(1, 4) == 'PONG' then
+            mb.helper_version = data:match('^PONG%s+(%S+)')
+            if mb.helper_version and mb.helper_version < '1.3'
+                and not mb.helper_old_warned then
+                mb.helper_old_warned = true
+                chat(167, 'melodiel_helper.exe is v' .. mb.helper_version
+                    .. ' - Discord presence needs helper 1.3+. Replace the exe in addons/melodiel/.')
+            end
             if not helper_ok then
                 helper_ok = true
+                mb.discord_last = nil  -- resync presence after (re)connect
                 if helper_warned then
                     chat(207, 'melodiel_helper.exe connected.')
                     helper_warned = false
@@ -1374,7 +1409,7 @@ local function exit_cutscene()
         local focused = true
         if settings.pause_on_unfocus then
             local ok, f = pcall(windower.has_focus)
-            if ok then focused = f end
+            focused = ok and f or false  -- fail closed (v1.8.5)
         end
         if focused then
             if playing.zone.file then
@@ -1450,7 +1485,7 @@ local function exit_engine_handoff()
     local focused = true
     if settings.pause_on_unfocus then
         local ok, f = pcall(windower.has_focus)
-        if ok then focused = f end
+        focused = ok and f or false  -- fail closed (v1.8.5)
     end
     if focused then
         -- Restart the cover from the beginning, like the engine does when
@@ -1612,6 +1647,20 @@ function mb.become_owner(took_over)
     playing.zone.file = nil
     playing.battle.file = nil
     cancel_fades()
+    -- v1.8.5: unconditional STOP both + DISCORD_CLEAR. The previous
+    -- owner may have left a battle loop (or its Discord presence)
+    -- running; forgetting our state alone left it audible underneath
+    -- this client's music indefinitely.
+    udp_send('STOP zone')
+    udp_send('STOP battle')
+    udp_send('DISCORD_CLEAR')
+    mb.discord_last = nil
+    last_status = nil
+    ui.previewing = false
+    zone_started_at = nil
+    battle_started_at = nil
+    last_vol_sent.zone = -1
+    last_vol_sent.battle = -1
     -- v1.8.4: taking over while unfocused (stale lock from a crashed/
     -- throttled owner) must silence whatever the previous owner left
     -- playing in the helper. Our playing.* is nil, so check_focus
@@ -1638,6 +1687,8 @@ function mb.lose_ownership()
     mb.is_owner = false
     mb.claim_pending_at = nil
     mb.last_announced = nil
+    mb.discord_last = nil
+    ui.previewing = false
     playing.zone.file = nil
     playing.battle.file = nil
     cancel_fades()
@@ -1984,6 +2035,9 @@ end
 -- the track has a loop region (loops.txt), loop that region instead of
 -- restarting from the beginning.
 local function check_idle_replay(now)
+    if ui.previewing then
+        return  -- v1.8.5: a finished preview ends, it does not loop
+    end
     if not settings.enable_idle_replay then
         return
     end
@@ -2267,8 +2321,39 @@ end)
 windower.register_event('prerender', function()
     local now = os.clock()
 
-    pcall(mb.check, now)
+    mb.guarded('ownership', mb.check, now)
     drain_replies()
+
+    -- v1.8.5 helper liveness: STATUS replies stamp mb.last_reply every
+    -- second. Silence for 12s while supposedly connected = helper died
+    -- or hung; drop helper_ok so the warn/auto-start path below runs
+    -- and recovery resyncs playback + Discord. Periodic PING keeps the
+    -- stamp honest even if STATUS polling stalls.
+    if mb.is_owner and helper_ok then
+        if (now - last_ping) >= 5 then
+            udp_ping(now)
+        end
+        if mb.last_reply > 0 and (now - mb.last_reply) > 12 then
+            helper_ok = false
+            helper_warned = false
+            last_status = nil
+            mb.discord_last = nil
+            ping_sent_at = now - 3  -- warn/auto-start on this tick
+            chat(167, 'melodiel_helper.exe stopped responding - will try to restart it.')
+        end
+    end
+
+    -- v1.8.5 preview auto-stop: preview track finished (STATUS stopped
+    -- on the same file, playing >5s) -> end preview, resume selection.
+    if ui.previewing and mb.is_owner and last_status
+        and last_status.zone_mode == 'stopped'
+        and playing.zone.file and last_status.zone_file == playing.zone.file
+        and zone_started_at and (now - zone_started_at) > 5 then
+        ui.previewing = false
+        playing.zone.file = nil
+        last_selection = 0
+        chat(207, 'Preview finished - resuming normal music.')
+    end
 
     -- Helper liveness: warn once if no PONG arrives ~2s after a PING, and
     -- re-PING every 10s while it is down so a later-started helper is found.
@@ -2303,7 +2388,7 @@ windower.register_event('prerender', function()
 
     -- Focus pause: pause the cover when the game window loses focus.
     if mb.is_owner then
-        pcall(check_focus)
+        mb.guarded('focus', check_focus)
     end
 
     -- Track selection, at most every 0.5s. Skipped while a browser
@@ -2312,27 +2397,28 @@ windower.register_event('prerender', function()
         last_selection = now
         if not ui.previewing then
             local ok, want = pcall(compute_want, now)
+            if not ok then mb.guarded('selection-error', function() error(want) end) end
             -- v1.7.5: while unfocused (pause_on_unfocus on) hold the
             -- current paused track; do not apply zone<->battle
             -- transitions under combat automation. compute_want still
             -- runs so engage/disengage timers stay current, and the
             -- first tick after refocus applies the correct track once.
             if ok and want and mb.is_owner and game_focused() then
-                pcall(apply_want, want)
+                mb.guarded('apply', apply_want, want)
             end
         end
     end
 
     -- Browser panel refresh, at most twice a second while open.
     if ui.open and (now - ui.last_render) >= 0.5 then
-        pcall(ui_render)
+        mb.guarded('panel', ui_render)
     end
 
     -- Keep the skin picture + border glued to the browser panel while
     -- it is dragged (mel_sync_visuals_to_panel no-ops when the panel
     -- has not moved and the size is unchanged).
     if ui.open and ui.panel then
-        pcall(mel_sync_visuals_to_panel)
+        mb.guarded('skin visuals', mel_sync_visuals_to_panel)
     end
 
     -- STATUS poll, at most once per second (drives idle replay).
@@ -2343,11 +2429,11 @@ windower.register_event('prerender', function()
     end
 
     if mb.is_owner then
-        pcall(check_idle_replay, now)
-        pcall(check_battle_loop, now)
+        mb.guarded('idle replay', check_idle_replay, now)
+        mb.guarded('battle loop', check_battle_loop, now)
     end
-    pcall(poll_engine_signal, now)
-    pcall(check_silence_retries, now)
+    mb.guarded('engine signal', poll_engine_signal, now)
+    mb.guarded('silence retries', check_silence_retries, now)
 end)
 
 -- Login (v1.5.9): the login 0x00A can arrive before the addon is ready,
@@ -2362,6 +2448,16 @@ windower.register_event('login', function()
     login_at = os.clock()
     last_selection = 0
     arm_silence_retries()
+end)
+
+-- v1.8.5: logout clears Discord presence + preview (presence used to
+-- stay up on character select).
+windower.register_event('logout', function()
+    ui.previewing = false
+    if mb.is_owner then
+        udp_send('DISCORD_CLEAR')
+        mb.discord_last = nil
+    end
 end)
 
 windower.register_event('zone change', function(new_zone, old_zone)
@@ -2792,11 +2888,9 @@ local function mel_sync_skin_visuals()
                                               MEL.image_alpha or 255)
                 if MELV.bg_image then MELV.bg_image_path = abs end
             end
-            if not MELV.bg_image and MELV.bg_image_warned ~= abs then
-                chat(207, 'background image not found: ' .. MEL.bg_image
-                    .. ' — using the solid background color')
-                MELV.bg_image_warned = abs
-            end
+            -- v1.8.5: skin PNGs are not shipped (Lua-only updates);
+            -- missing picture = silent solid-color fallback, no warning.
+            if not MELV.bg_image then MELV.bg_image_warned = abs end
         end
         if MELV.bg_image then
             pcall(function()
@@ -2804,12 +2898,8 @@ local function mel_sync_skin_visuals()
             end)
         end
     else
-        if MEL.bg_image and not images
-           and MELV.bg_image_warned ~= 'no-images-lib' then
-            chat(207, 'background image "' .. tostring(MEL.bg_image)
-                .. '" needs the Windower images library, which is missing'
-                .. ' — using the solid background color')
-            MELV.bg_image_warned = 'no-images-lib'
+        if MEL.bg_image and not images then
+            MELV.bg_image_warned = 'no-images-lib'  -- silent fallback (v1.8.5)
         end
         if MELV.bg_image then pcall(images.destroy, MELV.bg_image) end
         MELV.bg_image, MELV.bg_image_path = nil, nil
@@ -2822,11 +2912,7 @@ local function mel_sync_skin_visuals()
                 MELV.bg_fill = mel_make_image(fill,
                     { MEL.bg.r, MEL.bg.g, MEL.bg.b }, MEL.bg_alpha)
             end
-            if not MELV.bg_fill and MELV.bg_image_warned ~= 'no-fill' then
-                chat(207, 'rounded background (' .. 'skins/backgrounds/rounded_fill.png'
-                    .. ') not found — using the square background')
-                MELV.bg_image_warned = 'no-fill'
-            end
+            if not MELV.bg_fill then MELV.bg_image_warned = 'no-fill' end  -- silent (v1.8.5)
         end
         if MELV.bg_fill then
             pcall(function()
@@ -2884,11 +2970,7 @@ local function mel_sync_skin_visuals()
                 end
                 MELV.border = nil
             end
-            if not MELV.border and MELV.border_warned ~= white then
-                chat(207, 'border frame could not be created (missing '
-                    .. 'skins/backgrounds/white1x1.png' .. ') — the panel has no border')
-                MELV.border_warned = white
-            end
+            if not MELV.border then MELV.border_warned = white end  -- silent (v1.8.5)
         end
         if MELV.border then
             local function tint(img)
@@ -3762,6 +3844,10 @@ local function ui_preview_file()
 end
 
 local function ui_preview()
+    if not mb.is_owner then
+        chat(167, 'Preview needs the client that owns Melodiel music (multibox) - focus this window first.')
+        return
+    end
     local file = ui_preview_file()
     if not file then
         chat(167, 'Nothing to preview here.')
@@ -4044,6 +4130,9 @@ local function set_enabled(on)
         chat(207, 'Melodiel on.')
         last_selection = 0
     else
+        ui.previewing = false
+        udp_send('DISCORD_CLEAR')
+        mb.discord_last = nil
         if playing.zone.file then
             stop_alias('zone', true)
         end
@@ -4161,11 +4250,11 @@ windower.register_event('addon command', function(cmd, ...)
                 chat(207, 'Discord application id reset to the built-in public Melodiel id.')
             elseif id:match('^%d+$') and #id >= 17 then
                 local saved = set_discord_override(id ~= DISCORD_PUBLIC_APP_ID and id or nil)
-                settings.discord = true
+                -- v1.8.5: saving an id no longer silently turns presence on
                 save_settings()
                 mb.discord_last = nil
                 mb.discord_update(true)
-                chat(207, 'Discord application id saved, Rich Presence on. Needs helper 1.3+ and Discord running on this PC - check your Discord profile.'
+                chat(207, 'Discord application id saved (Rich Presence is ' .. (settings.discord and 'on' or 'off - //mel discord on to enable') .. '). Needs helper 1.3+ and Discord running on this PC.'
                     .. (saved and '' or ' (Warning: could not write data/discord_app_id.txt, so this override lasts for this session only.)'))
             else
                 chat(167, 'Usage: //mel discord id <application_id> - optional override with your own Discord application id (the public Melodiel id is built in; //mel discord on is enough). //mel discord id public clears an override. Your own app: discord.com/developers (New Application "Melodiel" -> Application ID).')
@@ -4261,7 +4350,7 @@ windower.register_event('addon command', function(cmd, ...)
                 .. ', auto-start: ' .. (settings.autostart_helper and 'on' or 'off')
                 .. ', exe: ' .. (path or 'not found - put melodiel_helper.exe in addons/melodiel/ or addons/melodiel/helper/'))
         elseif sub == 'start' then
-            if helper_ok then
+            if helper_ok and (os.clock() - mb.last_reply) <= 12 then
                 chat(207, 'Helper is already running.')
             else
                 last_launch_attempt = 0

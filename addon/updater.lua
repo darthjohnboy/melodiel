@@ -43,7 +43,7 @@ local function load_state()
     local f = io.open(state_path(), 'r')
     if not f then return end
     for line in f:lines() do
-        local k, v = line:match('^(%w+)=(%S+)$')
+        local k, v = line:match('^([%w_]+)=(%S+)$')  -- v1.8.5: %w+ never matched last_check (underscore), so the daily throttle never loaded
         if k == 'auto' then state.auto = (v ~= '0') end
         if k == 'last_check' then state.last_check = tonumber(v) or 0 end
     end
@@ -163,16 +163,20 @@ local function run_update(manual)
     local lock = io.open(lock_path(), 'w')
     if lock then lock:write(tostring(os.time())) lock:close() end
 
-    local function done()
+    -- stamp=false on failure: a failed check must not claim the day,
+    -- or one dead-network load silences update checks for 24h.
+    local function done(stamp)
         os.remove(lock_path())
-        state.last_check = os.time()
+        if stamp ~= false then
+            state.last_check = os.time()
+        end
         save_state()
     end
 
     local manifest, err = fetch(raw_url('update.txt'))
     if not manifest then
         if manual then chat(167, 'update check failed (' .. tostring(err) .. ').') end
-        done()
+        done(false)
         return
     end
 
@@ -189,7 +193,7 @@ local function run_update(manual)
 
     if not remote_version or #files == 0 then
         if manual then chat(167, 'update manifest on GitHub is empty or unreadable.') end
-        done()
+        done(false)
         return
     end
 
@@ -213,7 +217,7 @@ local function run_update(manual)
             chat(167, 'update aborted: could not download ' .. entry.repo
                 .. ' (' .. tostring(ferr) .. '). Nothing changed.')
             for _, s in ipairs(staged) do os.remove(s.tmp) end
-            done()
+            done(false)
             return
         end
         ensure_parent_dirs(entry.local_path)
@@ -222,7 +226,7 @@ local function run_update(manual)
         if not fo then
             chat(167, 'update aborted: cannot write ' .. entry.local_path .. '. Nothing changed.')
             for _, s in ipairs(staged) do os.remove(s.tmp) end
-            done()
+            done(false)
             return
         end
         fo:write(body)
@@ -232,26 +236,55 @@ local function run_update(manual)
                 .. ' does not parse. Nothing changed.')
             os.remove(tmp)
             for _, s in ipairs(staged) do os.remove(s.tmp) end
-            done()
+            done(false)
             return
         end
         staged[#staged + 1] = { tmp = tmp, local_path = entry.local_path }
     end
 
-    -- All staged: back up current copies, then move new files in.
+    -- All staged: back up current copies first. If any backup of an
+    -- existing file fails, abort before touching anything live.
     for _, s in ipairs(staged) do
         local dest = windower.addon_path .. s.local_path
-        copy_file(dest, dest .. '.bak')
-        os.remove(dest)
-        if not os.rename(s.tmp, dest) then
-            -- Rename can fail across odd paths; fall back to copy.
-            if copy_file(s.tmp, dest) then
-                os.remove(s.tmp)
-            else
-                chat(167, 'could not install ' .. s.local_path
-                    .. ' - previous copy kept as ' .. s.local_path .. '.bak')
+        s.had_dest = io.open(dest, 'rb') ~= nil
+        if s.had_dest then
+            local fh = io.open(dest, 'rb') fh:close()
+            if not copy_file(dest, dest .. '.bak') then
+                chat(167, 'update aborted: could not back up ' .. s.local_path .. '. Nothing changed.')
+                for _, t in ipairs(staged) do os.remove(t.tmp) end
+                done(false)
+                return
             end
         end
+    end
+    -- Move new files in; on any failure roll every file back from its
+    -- .bak (or remove it if it is new) instead of leaving a half-install
+    -- that still reports success.
+    local installed, failed = {}, nil
+    for _, s in ipairs(staged) do
+        local dest = windower.addon_path .. s.local_path
+        os.remove(dest)
+        if os.rename(s.tmp, dest) or copy_file(s.tmp, dest) then
+            os.remove(s.tmp)
+            installed[#installed + 1] = s
+        else
+            failed = s.local_path
+            break
+        end
+    end
+    if failed then
+        for _, s in ipairs(staged) do
+            local dest = windower.addon_path .. s.local_path
+            if s.had_dest then
+                copy_file(dest .. '.bak', dest)
+            else
+                os.remove(dest)
+            end
+            os.remove(s.tmp)
+        end
+        chat(167, 'update failed installing ' .. failed .. ' - rolled back, previous version kept.')
+        done(false)
+        return
     end
 
     done()
@@ -291,9 +324,12 @@ function updater.command(args)
             chat(207, 'auto-update is ' .. (state.auto and 'on' or 'off')
                 .. '. Usage: update auto on|off')
         end
-    else
+    elseif sub == '' or sub == 'check' then
         local ok, err = pcall(run_update, true)
         if not ok then chat(167, 'update error: ' .. tostring(err)) end
+    else
+        -- Unknown subcommand (typo) must not trigger a real update.
+        chat(167, 'unknown update option "' .. sub .. '". Usage: update [check|auto on|off]')
     end
 end
 

@@ -1,5 +1,30 @@
 # Melodiel changelog
 
+## v1.8.5 - 2026-12-25: audit fixes (Lua only, helper 1.3 unchanged)
+
+- Auto-updater: the daily-check throttle never loaded its timestamp
+  (state parser missed the underscore in `last_check`), so every load
+  did a blocking update check. Fixed; failed checks no longer claim
+  the day, unknown `//mel update` options error instead of updating,
+  and a failed install rolls back instead of half-installing.
+- Helper death is now detected (12s of silence): warns, auto-restarts,
+  and resyncs playback + Discord on reconnect. Old helper versions
+  warn once. `//mel helper start` no longer refuses on a stale state.
+- Multibox takeover stops both channels and clears Discord presence
+  before starting, so the previous client's loop/presence cannot
+  linger underneath.
+- Preview ends when the track finishes (no more looping forever),
+  clears on disable/logout/ownership loss, and refuses on a
+  non-owner client.
+- Focus checks fail closed: unknown focus means paused, not playing.
+- Discord presence clears while disabled, logged out, helper down,
+  or paused unfocused; saving a custom app id no longer silently
+  turns presence on.
+- Missing skin background/border PNGs fall back silently (PNGs are
+  not shipped; existing installs keep theirs).
+- Tick errors surface in chat (rate-limited) instead of silent
+  no-music.
+
 ## v1.8.4 - 2026-12-24: unfocused playback after multibox takeover fixed
 
 - Music could keep playing while no game window was focused after
