@@ -43,8 +43,9 @@ as a Windower addon.
   channels and clears Discord presence on its own within 5 seconds.
 - **Multibox-safe** — only one client plays music. The focused client owns
   playback; alt-tabbing to another client hands ownership (and the correct
-  track for that character) over within a couple of seconds. The silent
-  client sends nothing to the helper.
+  track for that character) over within a couple of seconds, and swapping
+  back resumes the track where you left it instead of restarting it. The
+  silent client sends nothing to the helper.
 - **Now-playing announcements** — the song name prints to chat when a track
   starts (zone-in, day/night change, battle/boss). Toggle with
   `//mel announce off`.

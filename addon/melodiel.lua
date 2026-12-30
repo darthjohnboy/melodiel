@@ -41,7 +41,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.9.1'
+_addon.version = '1.9.2'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -672,8 +672,8 @@ end
 -- the prerender tick; the helper itself does no fading.
 
 local playing = {
-    zone = { file = nil, vol = 0, loop = nil },
-    battle = { file = nil, vol = 0, loop = nil },
+    zone = { file = nil, vol = 0, loop = nil, pos = 0, pos_stamp = nil },
+    battle = { file = nil, vol = 0, loop = nil, pos = 0, pos_stamp = nil },
 }
 local fades = {
     zone = { active = false, from = 0, to = 0, start = 0, dur = 1.5, stop_after = false },
@@ -762,6 +762,11 @@ local mb = {
     lease_owned_warned = -999, -- os.clock() of last lease-held warning
     err_seen = {},         -- helper ERR dedupe stamps (v1.9.1)
     discord_started = nil, -- os.time() the current presence track started
+    resume_armed_until = 0, -- os.clock() deadline: first track after a takeover may resume (v1.9.2)
+    resume_loop_fix = {},   -- alias -> true: resumed inside a loop region, restore proper loop start at crossing
+    last_resume_save = 0,   -- os.clock() of last resume-position file write
+    resume_path = ((os.getenv('TEMP') or windower.addon_path)
+        :gsub('[/\\]+$', '')) .. '\\melodiel_resume.txt',
     stale = 6,  -- seconds without heartbeat = owner gone
     lock_path = ((os.getenv('TEMP') or windower.addon_path)
         :gsub('[/\\]+$', '')) .. '\\melodiel_owner.lock',
@@ -1185,6 +1190,96 @@ local function try_start_helper(now, quiet)
     return false
 end
 
+
+-- ==================== resume position (v1.9.2) ==========================
+-- Client swap used to restart the track from 0: the new owner STOPs
+-- both aliases and selection re-PLAYs. Now the owner estimates each
+-- alias's position (advanced from the prerender tick only while STATUS
+-- reports that alias playing, so focus/cutscene/lease pauses do not
+-- advance it), saves file -> position to %TEMP%\melodiel_resume.txt
+-- every few seconds and on losing ownership / unload, and the first
+-- track started within 15s of taking over resumes at the saved spot
+-- via PLAYLOOP seek (no helper change). Entries expire after 30
+-- minutes and are consumed on use, so a later zone return or boss
+-- re-pull still starts from the top. Position is an estimate (STATUS
+-- lag, helper start latency): within about a second.
+function mb.load_resume()
+    local map = {}
+    local f = io.open(mb.resume_path, 'r')
+    if not f then
+        return map
+    end
+    for line in f:lines() do
+        local file, pos, epoch = line:match('^(.-)\t([%d%.]+)\t(%d+)$')
+        if file and pos and epoch then
+            map[file:lower()] = { file = file, pos = tonumber(pos),
+                epoch = tonumber(epoch) }
+        end
+    end
+    f:close()
+    return map
+end
+
+function mb.save_resume()
+    local map = mb.load_resume()
+    local now_epoch = os.time()
+    for _, alias in ipairs({'zone', 'battle'}) do
+        local pl = playing[alias]
+        if pl.file and pl.pos and pl.pos > 3 then
+            map[pl.file:lower()] = { file = pl.file, pos = pl.pos,
+                epoch = now_epoch }
+        end
+    end
+    local f = io.open(mb.resume_path, 'w')
+    if not f then
+        return
+    end
+    for _, e in pairs(map) do
+        if now_epoch - e.epoch <= 1800 then
+            f:write(e.file .. '\t' .. string.format('%.1f', e.pos)
+                .. '\t' .. tostring(e.epoch) .. '\n')
+        end
+    end
+    f:close()
+    mb.last_resume_save = os.clock()
+end
+
+-- Saved resume position for file, or nil. Consumes the entry (and the
+-- takeover arming) so it can only ever resume once per swap.
+function mb.take_resume(file)
+    if not file or os.clock() > mb.resume_armed_until then
+        return nil
+    end
+    local map = mb.load_resume()
+    local e = map[file:lower()]
+    if not e or os.time() - e.epoch > 1800 or e.pos <= 3 then
+        return nil
+    end
+    map[file:lower()] = nil
+    local f = io.open(mb.resume_path, 'w')
+    if f then
+        local now_epoch = os.time()
+        for _, other in pairs(map) do
+            if now_epoch - other.epoch <= 1800 then
+                f:write(other.file .. '\t'
+                    .. string.format('%.1f', other.pos)
+                    .. '\t' .. tostring(other.epoch) .. '\n')
+            end
+        end
+        f:close()
+    end
+    mb.resume_armed_until = 0
+    return e.pos
+end
+
+function mb.pos_start(alias, file, base_pos)
+    playing[alias].pos = base_pos or 0
+    playing[alias].pos_stamp = os.clock()
+    if not base_pos then
+        mb.resume_loop_fix[alias] = nil
+    end
+end
+
 local function send_volume(alias, vol)
     vol = math.floor(clamp(vol, 0, 1000) + 0.5)
     if vol == last_vol_sent[alias] then
@@ -1224,6 +1319,9 @@ local function tick_fades(now)
                     udp_send('STOP ' .. alias)
                     playing[alias].file = nil
                     playing[alias].vol = 0
+                    playing[alias].pos = 0
+                    playing[alias].pos_stamp = nil
+                    mb.resume_loop_fix[alias] = nil
                     last_vol_sent[alias] = -1
                     if alias == 'zone' then
                         zone_started_at = nil
@@ -1244,19 +1342,40 @@ end
 
 play_alias = function(alias, file, vol, fade_in)
     fades[alias].active = false
+    -- v1.9.2: first track after a multibox takeover resumes where the
+    -- previous owner left it (PLAYLOOP seek to the saved position,
+    -- loop end preserved). Inside a loop region the helper would then
+    -- loop [resume, end]; mb.pos_tick restores the proper loop start
+    -- at the first crossing. No loop region: the tail loops instead
+    -- of idle-replaying from the top until the track next changes.
+    local resume_pos = mb.take_resume(file)
+    local loop = loop_for_file(file)
+    if resume_pos and loop and loop['end'] and resume_pos >= loop['end'] then
+        resume_pos = nil  -- stale estimate past the loop end: start over
+    end
+    local start_vol = vol
     if fade_in and settings.enable_fade and settings.fade_duration > 0 and vol > 0 then
-        udp_send('PLAY ' .. alias .. ' ' .. file .. ' 0')
-        playing[alias].file = file
-        playing[alias].vol = 0
-        playing[alias].loop = loop_for_file(file)
-        last_vol_sent[alias] = 0
-        start_fade(alias, 0, vol, settings.fade_duration, false)
+        start_vol = 0
+    end
+    if resume_pos then
+        local end_ms = (loop and loop['end'])
+            and math.floor(loop['end'] * 1000 + 0.5) or 0
+        udp_send('PLAYLOOP ' .. alias .. ' ' .. file .. ' '
+            .. math.floor(resume_pos * 1000 + 0.5) .. ' ' .. end_ms
+            .. ' ' .. start_vol)
+        if loop and loop['end'] then
+            mb.resume_loop_fix[alias] = true
+        end
     else
-        udp_send('PLAY ' .. alias .. ' ' .. file .. ' ' .. vol)
-        playing[alias].file = file
-        playing[alias].vol = vol
-        playing[alias].loop = loop_for_file(file)
-        last_vol_sent[alias] = vol
+        udp_send('PLAY ' .. alias .. ' ' .. file .. ' ' .. start_vol)
+    end
+    playing[alias].file = file
+    playing[alias].vol = start_vol
+    playing[alias].loop = loop
+    last_vol_sent[alias] = start_vol
+    mb.pos_start(alias, file, resume_pos)
+    if start_vol == 0 and vol > 0 then
+        start_fade(alias, 0, vol, settings.fade_duration, false)
     end
     if alias == 'zone' then
         zone_started_at = os.clock()
@@ -1290,6 +1409,7 @@ local function play_loop(alias, file, loop, vol)
     playing[alias].vol = vol
     playing[alias].loop = loop
     last_vol_sent[alias] = vol
+    mb.pos_start(alias, file, loop.start)
     if alias == 'zone' then
         zone_started_at = os.clock()
         zone_finished_at = nil
@@ -1301,6 +1421,43 @@ local function play_loop(alias, file, loop, vol)
     if not game_focused() then
         udp_send('PAUSE ' .. alias)
         focus_paused = true
+    end
+end
+
+
+-- v1.9.2: advance position estimates while STATUS says the alias is
+-- actually playing; wrap at the loop end (helper restarts the region
+-- there); restore the proper loop start after a resume seek; save
+-- positions every 5s so a swap/crash/reload always has a fresh spot.
+function mb.pos_tick(now)
+    if not mb.is_owner then
+        return
+    end
+    for _, alias in ipairs({'zone', 'battle'}) do
+        local pl = playing[alias]
+        if pl.file and pl.pos_stamp then
+            local dt = now - pl.pos_stamp
+            pl.pos_stamp = now
+            local mode = last_status and last_status[alias .. '_mode']
+            local sfile = last_status and last_status[alias .. '_file']
+            if mode == 'playing' and sfile == pl.file and dt > 0 then
+                pl.pos = pl.pos + math.min(dt, 5)
+                local loop = pl.loop
+                if loop and loop['end'] and pl.pos >= loop['end'] then
+                    if mb.resume_loop_fix[alias] then
+                        mb.resume_loop_fix[alias] = nil
+                        play_loop(alias, pl.file, loop, settings.volume)
+                    else
+                        pl.pos = loop.start
+                            + (pl.pos - loop['end'])
+                    end
+                end
+            end
+        end
+    end
+    if now - mb.last_resume_save >= 5
+        and (playing.zone.file or playing.battle.file) then
+        mb.save_resume()
     end
 end
 
@@ -1326,6 +1483,9 @@ local function stop_alias(alias, fade_out)
         playing[alias].file = nil
         playing[alias].vol = 0
         playing[alias].loop = nil
+        playing[alias].pos = 0
+        playing[alias].pos_stamp = nil
+        mb.resume_loop_fix[alias] = nil
         last_vol_sent[alias] = -1
         if alias == 'zone' then
             zone_started_at = nil
@@ -1720,6 +1880,8 @@ end
 
 function mb.become_owner(took_over)
     mb.is_owner = true
+    -- v1.9.2: arm resume for the first track selection starts.
+    mb.resume_armed_until = os.clock() + 15
     mb.claim_pending_at = nil
     mb.announced = false
     mb.last_announced = nil
@@ -1768,6 +1930,7 @@ function mb.become_owner(took_over)
 end
 
 function mb.lose_ownership()
+    mb.save_resume()  -- v1.9.2: hand our spot to whoever swaps back
     mb.is_owner = false
     mb.claim_pending_at = nil
     mb.last_announced = nil
@@ -2460,6 +2623,7 @@ windower.register_event('prerender', function()
 
     if mb.is_owner then
         tick_fades(now)
+        mb.guarded('resume pos', mb.pos_tick, now)
     end
 
     -- Cutscene debounce: 0x034 arrived and the event is still going.
@@ -2560,6 +2724,7 @@ windower.register_event('unload', function()
     -- second. Single-box, the helper simply idles (no audio) and the
     -- next load reuses it. A non-owner unload touches nothing.
     if mb.is_owner then
+        mb.save_resume()  -- v1.9.2: reload resumes at the same spot
         -- v1.9.1: release the helper lease (unfocused, 1ms ttl) so the
         -- next instance id -- a reload of this client or another
         -- client taking over -- is not rejected ERR lease owned until

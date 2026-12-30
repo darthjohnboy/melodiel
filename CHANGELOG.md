@@ -1,5 +1,21 @@
 # Melodiel changelog
 
+## v1.9.2 - 2026-12-30: track position resumes across client swaps (Lua only)
+
+- Swapping clients used to restart the track from the beginning: the
+  new owner STOPs both aliases and selection re-PLAYs. The owner now
+  estimates each track's position (advanced only while the helper
+  reports it playing, so focus/cutscene pauses do not count), saves
+  it to `%TEMP%\melodiel_resume.txt` every few seconds and on losing
+  ownership / unload, and the first track after a takeover resumes
+  at the saved spot (within about a second) instead of restarting.
+  Reloading the addon resumes at the same spot too.
+- Saved spots expire after 30 minutes and are used once per swap, so
+  returning to a zone later or re-pulling a boss still starts the
+  track from the top. Inside a loop region the proper loop start is
+  restored at the first loop crossing; a track with no loop region
+  loops its remaining tail until the next track change.
+
 ## v1.9.1 - 2026-12-30: lease-owned ERR spam fixed (Lua only, helper 1.4 unchanged)
 
 - After a multibox takeover or reload, the new instance owns the lock
