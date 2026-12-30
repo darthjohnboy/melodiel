@@ -141,6 +141,7 @@ whether MelodielHelper is loaded and active.
 | `//mel delay <seconds>` | Battle start delay (default 3s) — how long after engaging before battle music starts |
 | `//mel zone [on\|off\|toggle]` | Turn music on/off for the current zone |
 | `//mel defaultzone [on\|off\|toggle]` | Generic day/night default covers every zone (default off) |
+| `//mel lock [on\|off\|toggle\|status]` | Pin music ownership to this client; other clients never take over on focus (default off) |
 | `//mel status` | Show zone, current tracks, helper state |
 | `//mel ui` | Toggle the in-game browser panel (draggable; see below) |
 | `//mel ui toggle claim` | Turn boss-on-party-claim on/off (on by default) |
@@ -168,7 +169,7 @@ by `//mel ui` commands:
 | `//mel ui search <text>` | Filter zones by name or id (empty clears) |
 | `//mel ui play` | Preview the selected track (plays it; normal music is suspended) |
 | `//mel ui stop` | Stop the preview, resume normal music |
-| `//mel ui toggle <name>` | Flip a setting: `zone` \| `battle` \| `replay` \| `fade` \| `event` \| `unfocus` \| `claim` \| `defaultzone` |
+| `//mel ui toggle <name>` | Flip a setting: `zone` \| `battle` \| `replay` \| `fade` \| `event` \| `unfocus` \| `claim` \| `defaultzone` \| `lock` |
 | `//mel ui help` | Browser commands |
 
 - **Now** — current zone, what's playing, status (engaged/cutscene/focus/handoff), volume, helper and MelodielHelper state, loop info.

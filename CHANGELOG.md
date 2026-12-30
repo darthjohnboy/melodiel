@@ -1,5 +1,22 @@
 # Melodiel changelog
 
+## v1.9.3 - 2026-12-30: lock music to one client (Lua only)
+
+- `//mel lock on` pins music ownership to that character: other
+  clients never take over when focused, and the locked client
+  reclaims ownership even while unfocused. Focus-pause still
+  applies, so locked music pauses while another window is focused
+  and resumes (at the saved spot, v1.9.2) when you tab back -- it
+  just never switches to an alt's track. `//mel lock off` releases
+  it; `//mel lock status` / `//mel status` show the lock. Also in
+  the browser Settings tab (`//mel ui toggle lock`).
+- The pin is a shared heartbeat file in `%TEMP%` refreshed by the
+  locked client; if that client unloads or crashes it goes stale
+  in 6 seconds and normal focus-following ownership resumes, so a
+  forgotten lock cannot silence music for good. First lock wins:
+  a second client's saved lock does not overwrite a fresh pin
+  (running `//mel lock on` there forces it).
+
 ## v1.9.2 - 2026-12-30: track position resumes across client swaps (Lua only)
 
 - Swapping clients used to restart the track from the beginning: the

@@ -41,7 +41,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.9.2'
+_addon.version = '1.9.3'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -77,6 +77,7 @@ local defaults = T{
     announce_track = true,      -- print the song name to chat when a track starts (v1.7.7)
     discord = false,            -- Discord Rich Presence now-playing; off by default (opt-in)
     use_default_zone = false,   -- day_default/night_default cover every zone (opt-in, v1.9.0)
+    lock_owner = false,         -- pin music ownership to this character (v1.9.3, //mel lock on)
     -- NOTE: no discord_app_id default here, on purpose (v1.8.3). The id
     -- is a constant + optional override file below. Keeping it in config
     -- defaults made Windower's config library warn on every load:
@@ -767,6 +768,11 @@ local mb = {
     last_resume_save = 0,   -- os.clock() of last resume-position file write
     resume_path = ((os.getenv('TEMP') or windower.addon_path)
         :gsub('[/\\]+$', '')) .. '\\melodiel_resume.txt',
+    pin_name = nil,         -- character music is locked to, if any (v1.9.3)
+    last_pin = 0,           -- os.clock() of last pin heartbeat write
+    pin_conflict_warned = false,
+    pin_path = ((os.getenv('TEMP') or windower.addon_path)
+        :gsub('[/\\]+$', '')) .. '\\melodiel_pinned_client.txt',
     stale = 6,  -- seconds without heartbeat = owner gone
     lock_path = ((os.getenv('TEMP') or windower.addon_path)
         :gsub('[/\\]+$', '')) .. '\\melodiel_owner.lock',
@@ -1878,6 +1884,51 @@ function mb.write_lock()
     return true
 end
 
+-- Client lock (v1.9.3): //mel lock on pins ownership to this
+-- character. The pin is a shared heartbeat file (name / epoch) in
+-- %TEMP%, refreshed by the locked client; while it is fresh other
+-- clients never claim or steal ownership on focus, and the locked
+-- client reclaims ownership even unfocused. Focus-pause still
+-- applies, so locked music pauses while another window is focused
+-- and resumes on return -- it just never switches to the alt's
+-- track. If the locked client unloads/crashes the pin goes stale
+-- in 6s and normal focus-following ownership resumes.
+function mb.my_name()
+    local ok, player = pcall(windower.ffxi.get_player)
+    if ok and player and player.name and player.name ~= '' then
+        return player.name
+    end
+    return nil
+end
+
+function mb.read_pin()
+    local f = io.open(mb.pin_path, 'r')
+    if not f then return nil end
+    local name = f:read('*l')
+    local beat = tonumber(f:read('*l') or '')
+    f:close()
+    if not name or name == '' or not beat then return nil end
+    if (os.time() - beat) > mb.stale then return nil end
+    return name
+end
+
+function mb.write_pin(name)
+    local f = io.open(mb.pin_path, 'w')
+    if not f then return false end
+    f:write(name .. '\n' .. tostring(os.time()) .. '\n')
+    f:close()
+    mb.last_pin = os.clock()
+    return true
+end
+
+-- True when a fresh pin names a different character (or we do not
+-- know our own name yet, e.g. character select: do not claim).
+function mb.pinned_to_other(pin)
+    if not pin then return false end
+    local mine = mb.my_name()
+    return not mine or pin:lower() ~= mine:lower()
+end
+
 function mb.become_owner(took_over)
     mb.is_owner = true
     -- v1.9.2: arm resume for the first track selection starts.
@@ -1952,8 +2003,30 @@ function mb.check(now)
     local lock = mb.read_lock()
     local age = lock and (os.time() - lock.beat) or nil
     mb.owner_name = lock and lock.name or nil
+    -- v1.9.3 client lock: refresh our pin heartbeat (never overwrite
+    -- another character's fresh pin -- first lock wins until it is
+    -- turned off or goes stale; //mel lock on forces a new pin).
+    local pin = mb.read_pin()
+    if settings.lock_owner then
+        local mine = mb.my_name()
+        if mine and not mb.pinned_to_other(pin)
+            and (now - mb.last_pin) >= 1 then
+            if mb.write_pin(mine) then pin = mine end
+        elseif mine and mb.pinned_to_other(pin)
+            and not mb.pin_conflict_warned then
+            mb.pin_conflict_warned = true
+            chat(167, 'Melodiel lock is held by ' .. pin
+                .. ' - this client will not take music until that lock is off (//mel lock on here to force it).')
+        end
+    end
+    mb.pin_name = pin
+    local pinned_other = mb.pinned_to_other(pin)
 
     if mb.is_owner then
+        if pinned_other then
+            mb.lose_ownership()
+            return
+        end
         if lock and lock.id ~= mb.id and age <= mb.stale then
             mb.lose_ownership()
             return
@@ -1967,7 +2040,9 @@ function mb.check(now)
     -- Verify a claim we wrote last tick: if someone overwrote it, back
     -- off briefly instead of two instances flip-flopping the lock.
     if mb.claim_pending_at then
-        if lock and lock.id == mb.id then
+        if pinned_other then
+            mb.claim_pending_at = nil
+        elseif lock and lock.id == mb.id then
             mb.become_owner(mb.announced)
         else
             mb.claim_pending_at = nil
@@ -1980,9 +2055,12 @@ function mb.check(now)
     end
 
     local absent_or_stale = (not lock) or age > mb.stale
+    -- Locked client reclaims even unfocused / from a focused owner;
+    -- a client locked out by another character's pin never claims.
     local steal = lock and not absent_or_stale
-        and mb.raw_focused() and not lock.focused
-    if absent_or_stale or steal then
+        and (settings.lock_owner
+            or (mb.raw_focused() and not lock.focused))
+    if not pinned_other and (absent_or_stale or steal) then
         if mb.write_lock() then
             mb.claim_pending_at = now
         else
@@ -1992,7 +2070,12 @@ function mb.check(now)
         end
     elseif not mb.announced then
         mb.announced = true
-        chat(207, 'Another client owns Melodiel music - this client is silent until it is focused (multibox).')
+        if pinned_other then
+            chat(207, 'Melodiel music is locked to ' .. pin
+                .. ' - this client stays silent (//mel lock off on that client to release).')
+        else
+            chat(207, 'Another client owns Melodiel music - this client is silent until it is focused (multibox).')
+        end
     end
 end
 
@@ -3933,11 +4016,14 @@ ui_render = function()
         table.insert(ui.row_hits, { index = 7, line = #lines, kind = 'settings', setting = 'unfocus' })
         table.insert(lines, 'Generic day/night default: ' .. (settings.use_default_zone and 'on' or 'off') .. '  (day_default/night_default)')
         table.insert(ui.row_hits, { index = 8, line = #lines, kind = 'settings', setting = 'defaultzone' })
+        table.insert(lines, 'Lock music to this client: ' .. (settings.lock_owner and 'on' or 'off')
+            .. (mb.pin_name and ('  (locked to ' .. mb.pin_name .. ')') or ''))
+        table.insert(ui.row_hits, { index = 9, line = #lines, kind = 'settings', setting = 'lock' })
         local ndis = 0
         for _ in pairs(settings.disabled_zones) do ndis = ndis + 1 end
         table.insert(lines, 'Disabled zones: ' .. (ndis == 0 and 'none' or ndis))
         table.insert(lines, '')
-        table.insert(lines, MEL.c_mut .. '//mel ui toggle <zone|battle|replay|fade|event|unfocus|claim|defaultzone>' .. C_RST)
+        table.insert(lines, MEL.c_mut .. '//mel ui toggle <zone|battle|replay|fade|event|unfocus|claim|defaultzone|lock>' .. C_RST)
     end
 
     table.insert(lines, string.rep('-', UI_WIDTH))
@@ -4136,13 +4222,18 @@ local function ui_toggle_setting(name)
     elseif name == 'unfocus' then key = 'pause_on_unfocus'
     elseif name == 'claim' then key = 'boss_on_party_claim'
     elseif name == 'defaultzone' then key = 'use_default_zone'
+    elseif name == 'lock' then key = 'lock_owner'
     end
     if not key then
-        chat(167, 'Unknown setting "' .. name .. '". Try: zone, battle, replay, fade, event, unfocus, claim, defaultzone.')
+        chat(167, 'Unknown setting "' .. name .. '". Try: zone, battle, replay, fade, event, unfocus, claim, defaultzone, lock.')
         return
     end
-    settings[key] = not settings[key]
-    save_settings()
+    if key == 'lock_owner' then
+        mb.set_lock(not settings.lock_owner)
+    else
+        settings[key] = not settings[key]
+        save_settings()
+    end
     last_selection = 0
     chat(207, key .. ' is now ' .. (settings[key] and 'on' or 'off') .. '.')
     ui_render()
@@ -4157,7 +4248,7 @@ local function ui_print_help()
     chat(207, '  //mel ui search <text> - filter zones by name or id (empty clears)')
     chat(207, '  //mel ui play - preview the selected track')
     chat(207, '  //mel ui stop - stop the preview, resume normal music')
-    chat(207, '  //mel ui toggle <zone|battle|replay|fade|event|unfocus|claim|defaultzone>')
+    chat(207, '  //mel ui toggle <zone|battle|replay|fade|event|unfocus|claim|defaultzone|lock>')
     chat(207, '  Click: a tab to switch · a row to select it · a track/boss row to preview it')
     chat(207, '  Click: a zone row to open that zone\'s tracks · a setting row to toggle it')
     chat(207, '  Click: play/stop in the help line to preview/stop · drag the panel to move it')
@@ -4338,6 +4429,36 @@ end)
 
 -- =============================== commands =================================
 
+-- //mel lock on|off (v1.9.3). On: pin ownership to this character
+-- (force-writes the pin, reclaiming from whoever owns music now).
+-- Off: release our pin so focus-following ownership resumes.
+function mb.set_lock(on)
+    settings.lock_owner = on and true or false
+    save_settings()
+    mb.pin_conflict_warned = false
+    mb.announced = false
+    if on then
+        local mine = mb.my_name()
+        if mine then
+            mb.write_pin(mine)
+            mb.pin_name = mine
+        end
+        mb.last_tick = 0  -- reclaim on the next ownership tick
+        chat(207, 'Melodiel music locked to this client'
+            .. (mine and (' (' .. mine .. ')') or '')
+            .. ' - other clients will not take over on focus. //mel lock off to release.')
+    else
+        local pin = mb.read_pin()
+        local mine = mb.my_name()
+        if pin and mine and pin:lower() == mine:lower() then
+            os.remove(mb.pin_path)
+            mb.pin_name = nil
+        end
+        mb.last_tick = 0
+        chat(207, 'Melodiel client lock off - music follows the focused client again.')
+    end
+end
+
 local function print_status()
     local info = windower.ffxi.get_info()
     local zone = info and info.zone or nil
@@ -4347,7 +4468,9 @@ local function print_status()
         .. ' (auto-start ' .. (settings.autostart_helper and 'on' or 'off') .. ')'
         .. ', MelodielHelper: ' .. (melodiel_helper_loaded and (engine_signal.present and 'active' or 'loaded') or 'not loaded')
         .. ', music owner: ' .. (mb.is_owner and 'this client'
-            or ('another client' .. (mb.owner_name and (' (' .. mb.owner_name .. ')') or ''))))
+            or ('another client' .. (mb.owner_name and (' (' .. mb.owner_name .. ')') or '')))
+        .. ', client lock: ' .. (mb.pin_name and ('locked to ' .. mb.pin_name) or 'off')
+        .. (settings.lock_owner and ' (this client)' or ''))
     if zone then
         chat(207, 'Zone ' .. zone .. ' (canonical ' .. canon .. '), '
             .. (is_night() and 'night' or 'day')
@@ -4380,6 +4503,7 @@ local function print_help()
     chat(207, '  delay <seconds> - battle start delay (current ' .. settings.battle_delay .. 's)')
     chat(207, '  zone [on|off|toggle] - toggle music for the current zone')
     chat(207, '  defaultzone [on|off|toggle] - day_default/night_default cover every zone (current ' .. (settings.use_default_zone and 'on' or 'off') .. ')')
+    chat(207, '  lock [on|off|toggle|status] - pin music ownership to this client; other clients never take over on focus (current ' .. (settings.lock_owner and 'on' or 'off') .. ')')
     chat(207, '  status - show zone, tracks, helper state')
     chat(207, '  announce [on|off|toggle] - print song name to chat on track start (current ' .. (settings.announce_track ~= false and 'on' or 'off') .. ')')
     chat(207, '  discord [on|off|toggle|status|id <application_id>] - Discord Rich Presence now-playing (current ' .. (settings.discord and 'on' or 'off') .. ')')
@@ -4506,6 +4630,20 @@ windower.register_event('addon command', function(cmd, ...)
             chat(207, 'Generic day/night default ' .. (settings.use_default_zone and 'on - day_default/night_default cover zones with no specific track.' or 'off - uncovered zones keep engine music.'))
         else
             chat(167, 'Usage: //mel defaultzone [on|off|toggle]')
+        end
+    elseif cmd == 'lock' then
+        local sub = args[1] and args[1]:lower() or 'toggle'
+        if sub == 'on' or sub == 'off' or sub == 'toggle' then
+            mb.set_lock(sub == 'on'
+                or (sub == 'toggle' and not settings.lock_owner))
+        elseif sub == 'status' then
+            local pin = mb.read_pin()
+            chat(207, 'Melodiel client lock: '
+                .. (pin and ('locked to ' .. pin) or 'off')
+                .. (settings.lock_owner and ' (this client)' or '')
+                .. '. //mel lock on pins music to this client, //mel lock off releases it.')
+        else
+            chat(167, 'Usage: //mel lock [on|off|toggle|status]')
         end
     elseif cmd == 'status' then
         print_status()

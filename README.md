@@ -45,7 +45,8 @@ as a Windower addon.
   playback; alt-tabbing to another client hands ownership (and the correct
   track for that character) over within a couple of seconds, and swapping
   back resumes the track where you left it instead of restarting it. The
-  silent client sends nothing to the helper.
+  silent client sends nothing to the helper. `//mel lock on` pins
+  ownership to one character so focusing an alt never takes the music over.
 - **Now-playing announcements** — the song name prints to chat when a track
   starts (zone-in, day/night change, battle/boss). Toggle with
   `//mel announce off`.
@@ -160,6 +161,7 @@ the region repeats), and display titles in `sounds/titles.txt`
 | `//mel defaultzone [on\|off\|toggle]` | Let `day_default`/`night_default` cover every zone (default off) |
 | `//mel announce [on\|off\|toggle]` | Print the song name to chat when a track starts (default on) |
 | `//mel discord [on\|off\|toggle\|status\|id <application_id>]` | Discord Rich Presence now-playing (default off; `//mel discord on`, app id built in, `id` overrides with your own) |
+| `//mel lock [on\|off\|toggle\|status]` | Pin music ownership to this client; other clients never take over on focus (default off) |
 | `//mel status` | Zone, current tracks, helper state, and which client owns music when multiboxing |
 | `//mel ui` | Toggle the in-game browser (`//mel ui help` for browser keys) |
 | `//mel skin [name]` / `//mel skins` | Switch / list browser skins |
