@@ -1,5 +1,19 @@
 # Melodiel changelog
 
+## v1.9.1 - 2026-12-30: lease-owned ERR spam fixed (Lua only, helper 1.4 unchanged)
+
+- After a multibox takeover or reload, the new instance owns the lock
+  file and starts playing, but the previous instance id's focused
+  helper lease stays live for up to 5s, so the helper answered every
+  1s lease heartbeat with `ERR lease owned` and the addon printed
+  each one in chat. That reply is now suppressed as an expected
+  transient; a warning prints (once a minute) only if it persists
+  past 7s, meaning another client genuinely holds the lease.
+- Unloading the owner now releases the helper lease first
+  (`LEASE <id> 0 1`), so a reload/next owner is accepted immediately
+  instead of waiting out the old lease.
+- Other helper `ERR` lines dedupe to once a minute per message.
+
 ## v1.9.0 - 2026-12-25: helper 1.4 lease + generic fallbacks
 
 - **Helper 1.4 (manual exe swap, never auto-updates):** owner/focus

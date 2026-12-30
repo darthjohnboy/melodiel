@@ -1,4 +1,4 @@
-# Melodiel for Windower 4 — v1.9.0 (helper 1.4)
+# Melodiel for Windower 4 — v1.9.1 (helper 1.4)
 
 Formerly named ZoneMusic; renamed to Melodiel (melody + Vana'diel) for public release.
 

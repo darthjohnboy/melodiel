@@ -41,7 +41,7 @@
 
 _addon.name = 'melodiel'
 _addon.author = 'Bruno'
-_addon.version = '1.9.0'
+_addon.version = '1.9.1'
 _addon.commands = {'mel', 'melodiel', 'zm'}
 
 require('tables')
@@ -758,6 +758,9 @@ local mb = {
     helper_version = nil,  -- version string from PONG (v1.8.5)
     err_last = {},         -- rate-limited tick error reports (v1.8.5)
     last_lease = 0,        -- os.clock() of last helper lease heartbeat (v1.9.0)
+    lease_owned_since = nil, -- first ERR lease owned this takeover (v1.9.1)
+    lease_owned_warned = -999, -- os.clock() of last lease-held warning
+    err_seen = {},         -- helper ERR dedupe stamps (v1.9.1)
     discord_started = nil, -- os.time() the current presence track started
     stale = 6,  -- seconds without heartbeat = owner gone
     lock_path = ((os.getenv('TEMP') or windower.addon_path)
@@ -923,12 +926,43 @@ end
 -- unfocused. Only sent once PONG proves helper >= 1.4, so an old
 -- helper never sees an unknown command. game_focused() honours
 -- pause_on_unfocus=off (user explicitly wants unfocused playback).
+function mb.helper_supports_lease()
+    local v = mb.helper_version
+    if not v then return false end
+    local maj, min = v:match('^(%d+)%.(%d+)')
+    return maj ~= nil and (tonumber(maj) * 100 + tonumber(min)) >= 104
+end
+
+-- v1.9.1: ERR lease owned is expected for up to 5s after a takeover /
+-- reload: the previous instance id's focused lease is still live in
+-- the helper until it expires, while this instance already owns the
+-- lock file and is playing. Printing it every 1s heartbeat spammed
+-- chat (3 lines in the report). Suppress it; warn once a minute only
+-- if it persists past the 5s expiry, which means another client is
+-- genuinely holding the helper lease. Other helper ERRs dedupe 60s.
+-- Returns the chat line to print, or nil.
+function mb.note_helper_err(data, now)
+    if data == 'ERR lease owned' then
+        if not mb.lease_owned_since then
+            mb.lease_owned_since = now
+        end
+        if now - mb.lease_owned_since >= 7
+            and now - mb.lease_owned_warned >= 60 then
+            mb.lease_owned_warned = now
+            return 'helper lease still held by another client - music may stay paused until it releases (multibox).'
+        end
+        return nil
+    end
+    if now - (mb.err_seen[data] or -999) < 60 then
+        return nil
+    end
+    mb.err_seen[data] = now
+    return 'helper: ' .. data
+end
+
 function mb.send_lease(now, force)
     if not mb.is_owner or not helper_ok then return end
-    local v = mb.helper_version
-    if not v then return end
-    local maj, min = v:match('^(%d+)%.(%d+)')
-    if not maj or (tonumber(maj) * 100 + tonumber(min)) < 104 then return end
+    if not mb.helper_supports_lease() then return end
     if not force and (now - mb.last_lease) < 1 then return end
     mb.last_lease = now
     udp_send('LEASE ' .. mb.id .. ' ' .. (game_focused() and '1' or '0') .. ' 5000')
@@ -1068,8 +1102,13 @@ local function drain_replies()
                 zone_started_at = nil
                 mb.last_lease = 0  -- lease heartbeat on next tick
             end
+        elseif data == 'OK lease' then
+            mb.lease_owned_since = nil
         elseif data:sub(1, 3) == 'ERR' then
-            chat(167, 'helper: ' .. data)
+            local line = mb.note_helper_err(data, os.clock())
+            if line then
+                chat(167, line)
+            end
         elseif data:sub(1, 6) == 'STATUS' then
             local st = parse_status(data)
             if st then
@@ -1718,6 +1757,7 @@ function mb.become_owner(took_over)
     end
     helper_ok = false
     mb.last_lease = 0
+    mb.lease_owned_since = nil
     ping_sent_at = nil
     last_ping = os.clock() - 10  -- force immediate PING next tick
     last_selection = 0
@@ -2520,6 +2560,14 @@ windower.register_event('unload', function()
     -- second. Single-box, the helper simply idles (no audio) and the
     -- next load reuses it. A non-owner unload touches nothing.
     if mb.is_owner then
+        -- v1.9.1: release the helper lease (unfocused, 1ms ttl) so the
+        -- next instance id -- a reload of this client or another
+        -- client taking over -- is not rejected ERR lease owned until
+        -- this id's focused lease expires (up to 5s of spam/paused
+        -- music). Same-owner lease is always accepted by the helper.
+        if mb.helper_supports_lease() then
+            udp_send('LEASE ' .. mb.id .. ' 0 1')
+        end
         udp_send('DISCORD_CLEAR')
         mb.discord_last = nil
         udp_send('STOP zone')
